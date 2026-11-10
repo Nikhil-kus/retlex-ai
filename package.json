@@ -3,8 +3,10 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "test:catalog": "node --import tsx --test src/lib/shop-catalog.test.ts",
+    "test:billing": "node --import tsx --test src/lib/billing-customer-flow.test.ts",
     "test:discover": "node --import tsx --test src/app/discover/demo-data.test.ts",
-    "test:voice": "node --import tsx --test src/lib/voice-product-matcher.test.ts src/lib/product-suggestions.test.ts src/lib/billing-hold-to-speak.test.ts src/lib/vosk-runtime.test.ts",
+    "test:voice": "node --import tsx --test src/lib/voice-product-matcher.test.ts src/lib/product-suggestions.test.ts src/lib/billing-hold-to-speak.test.ts src/lib/vosk-runtime.test.ts src/lib/gnani-correction.test.ts",
     "setup:vosk": "python scripts/setup-vosk-model.py",
     "predev": "node scripts/prepare-vosk-browser.mjs",
     "dev": "next dev",
