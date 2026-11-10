@@ -24,7 +24,7 @@ function setup() {
     }
   };
   const unchanged = { name: 'Existing', productId: 'existing', quantity: 1 };
-  const original = { name: 'wrong name', productId: null, quantity: 3, unit: 'pc', parsedQty: 3, parsedUnit: 'pc', hasExplicitQty: true };
+  const original = { name: 'wrong name', productId: null, price: 0, quantity: 3, unit: 'pc', parsedQty: 3, parsedUnit: 'pc', hasExplicitQty: true };
   const scope: any = {
     releaseTimerRef: { current: null },
     setTimeout: (callback: () => void, ms: number) => {
@@ -34,7 +34,7 @@ function setup() {
     },
     clearTimeout: (id: number) => timers.delete(id),
     reviewItems: [unchanged, original],
-    recognitionRef: { current: null }, isListeningRef: { current: false },
+    recognitionRef: { current: null }, correctionRef: { current: null }, isListeningRef: { current: false },
     voiceEngine: { engine: 'browser' },
     heldInputRef: { current: null }, baseReviewItemsRef: { current: [] },
     itemOverridesRef: { current: {} }, globalTranscriptRef: { current: '' },
@@ -59,6 +59,25 @@ function setup() {
   }
   scope.window = { ...surface, SpeechRecognition: Recognition };
   scope.document = { ...surface, hidden: false };
+  const audio = new ArrayBuffer(5000);
+  const uploads: RequestInit[] = [];
+  const recordings: Array<{ stops: number; aborts: number }> = [];
+  scope.startCorrectionRecording = () => {
+    const { promise, resolve } = Promise.withResolvers<ArrayBuffer | null>();
+    const capture = {
+      audio: promise, stops: 0, aborts: 0,
+      stop() { this.stops++; resolve(audio); },
+      abort() { this.aborts++; resolve(null); },
+    };
+    recordings.push(capture);
+    return capture;
+  };
+  scope.fetch = async (path: string, options: RequestInit) => {
+    assert.equal(path, '/api/voice/correction');
+    assert.equal(options.body, audio);
+    uploads.push(options);
+    return Response.json({ transcript: 'lux soap' });
+  };
   // Use the production merger, including overlap detection, rather than a join stub.
   scope.mergeOverlappingStrings = new Function('scope', `with(scope) {
     ${compile('const getLevenshteinDistance =', 'export default function BillingPage(')}
@@ -66,7 +85,7 @@ function setup() {
     return mergeOverlappingStrings;
   }`)(scope);
   scope.processVoiceTextToItems = new Function('scope', `with(scope) { ${compile('  const processVoiceTextToItems =', '  const getSuggestions =')} return processVoiceTextToItems; }`)(scope);
-  const handlers = new Function('scope', `with(scope) { ${compile('  const startVoiceInput =', '  const router =')} return { holdToSpeak }; }`)(scope);
+  const handlers = new Function('scope', `with(scope) { ${compile('  const startCorrection =', '  const router =')} return { holdToSpeak }; }`)(scope);
   const card = handlers.holdToSpeak(1);
   const main = handlers.holdToSpeak();
   const pointer = (id = 1, interactive = false) => ({
@@ -74,7 +93,14 @@ function setup() {
     currentTarget: { setPointerCapture() {} }, target: { closest: () => interactive },
   });
   const speak = (text: string) => scope.recognitionRef.current.onresult({ results: [{ 0: { transcript: text }, isFinal: true }] });
-  return { scope, card, main, pointer, speak, listeners, unchanged, original, advance };
+  const settled = () => new Promise(resolve => setImmediate(resolve));
+  const correct = async () => {
+    card.onPointerDown(pointer());
+    card.onPointerUp(pointer());
+    advance(500);
+    await settled();
+  };
+  return { scope, card, main, pointer, speak, listeners, unchanged, original, advance, uploads, recordings, settled, correct };
 }
 
 test('Vosk can use the existing billing flow when browser recognition is unavailable', () => {
@@ -98,6 +124,8 @@ test('Vosk can use the existing billing flow when browser recognition is unavail
   assert.equal(offline.stops, 1);
   h.scope.recognitionRef.current.onend();
   assert.equal(h.scope.recognitionRef.current, null);
+  assert.equal(h.recordings.length, 0);
+  assert.equal(h.uploads.length, 0);
 });
 
 test('an unprepared or unsupported Vosk catalog cannot start an order session', () => {
@@ -128,54 +156,104 @@ test('release stops the main microphone and a delayed permission grant cannot re
   rec.onend();
   assert.equal(rec.starts, 1);
   assert.equal(h.scope.recognitionRef.current, null);
+  assert.equal(h.recordings.length, 0);
+  assert.equal(h.uploads.length, 0);
 });
 
-test('card correction waits for release, replaces only that item, and preserves quantity', () => {
+test('card correction waits for release, uploads once, and replaces only that item', async () => {
   const h = setup();
+  h.scope.voiceEngine = { engine: 'vosk', resources: null };
+  h.scope.window.SpeechRecognition = undefined;
+  const { promise, resolve } = Promise.withResolvers<Response>();
+  const fetch = h.scope.fetch;
+  h.scope.fetch = async (path: string, options: RequestInit) => {
+    await fetch(path, options);
+    return promise;
+  };
   h.card.onPointerDown(h.pointer());
-  h.speak('lux soap');
+  assert.equal(h.scope.recognitionRef.current, null);
+  assert.equal(h.scope.setIsListeningValue, true);
   assert.equal(h.scope.reviewItems[1], h.original);
-  const rec = h.scope.recognitionRef.current;
+  assert.equal(h.uploads.length, 0);
   h.card.onPointerUp(h.pointer());
-  h.advance(250);
-  h.speak('lux soap');
-  assert.equal(rec.stops, 0);
-  h.advance(250);
-  assert.equal(rec.stops, 1);
-  // Browsers may deliver the final transcript after stop().
-  h.speak('lux soap');
-  rec.onend();
+  h.advance(499);
+  assert.equal(h.recordings[0].stops, 0);
+  h.advance(1);
+  await h.settled();
+  assert.equal(h.scope.setIsListeningValue, false);
+  assert.equal(h.scope.setCorrectingItemIdxValue, 1);
+  h.card.onPointerDown(h.pointer(2));
+  h.main.onPointerDown(h.pointer(3));
+  assert.equal(h.recordings.length, 1);
+  assert.equal(h.uploads.length, 1);
+  assert.equal(h.scope.reviewItems[1], h.original);
+  resolve(Response.json({ transcript: 'lux soap' }));
+  await h.settled();
   assert.equal(h.scope.reviewItems.length, 2);
   assert.equal(h.scope.reviewItems[0], h.unchanged);
   assert.equal(h.scope.reviewItems[1].productId, 'lux');
   assert.equal(h.scope.reviewItems[1].quantity, 3);
+  assert.equal(h.scope.reviewItems[1].price, 20);
+  assert.equal(h.scope.setCorrectingItemIdxValue, null);
 });
 
-test('correction honors spoken quantity; silence and multiple products leave the card intact', () => {
-  for (const phrase of ['2 lux soap', '', 'lux soap and mystery widget']) {
+test('correction accepts English, Hindi and Hinglish transcripts from Prisma', async () => {
+  for (const [phrase, quantity] of [['Lux Soap', 3], ['लक्स साबुन', 3], ['दो Lux साबुन', 2]]) {
     const h = setup();
-    h.card.onPointerDown(h.pointer());
-    if (phrase) h.speak(phrase);
-    const rec = h.scope.recognitionRef.current;
-    h.card.onPointerUp(h.pointer());
-    h.advance(500);
-    rec.onend();
-    if (phrase.startsWith('2')) assert.equal(h.scope.reviewItems[1].quantity, 2);
-    else assert.equal(h.scope.reviewItems[1], h.original);
+    h.scope.voiceMatcherRef.current = createVoiceProductMatcher([
+      { id: 'lux', name: 'Lux Soap', localName: 'लक्स साबुन', price: 20, baseUnit: 'pc' },
+      { id: 'lax', name: 'Lax Soap', localName: 'लैक्स साबुन', price: 22, baseUnit: 'pc' },
+    ]);
+    h.scope.fetch = async () => Response.json({ transcript: phrase });
+    await h.correct();
+    assert.equal(h.scope.reviewItems[1].productId, 'lux', String(phrase));
+    assert.equal(h.scope.reviewItems[1].quantity, quantity, String(phrase));
   }
 });
 
-test('cancellation, capture loss, backgrounding and unmount stop recognition without restart', () => {
+test('API failure, silence, multiple items and no match preserve the card and allow repeated attempts', async () => {
+  const h = setup();
+  for (const response of [
+    Response.json({ error: 'Hold the card to retry.' }, { status: 502 }),
+    ...['', 'lux soap and mystery widget', 'mystery widget'].map(transcript => Response.json({ transcript })),
+  ]) {
+    h.scope.fetch = async () => response;
+    await h.correct();
+    assert.equal(h.scope.reviewItems[1], h.original);
+    assert.equal(h.scope.correctionRef.current, null);
+  }
+  h.scope.fetch = async () => Response.json({ transcript: '2 lux soap' });
+  await h.correct();
+  assert.equal(h.recordings.length, 5);
+  assert.equal(h.scope.reviewItems[1].quantity, 2);
+});
+
+test('a late transcription cannot overwrite a deleted card', async () => {
+  const h = setup();
+  const { promise, resolve } = Promise.withResolvers<Response>();
+  h.scope.fetch = async () => promise;
+  h.card.onPointerDown(h.pointer());
+  h.card.onPointerUp(h.pointer());
+  h.advance(500);
+  await h.settled();
+  const other = { name: 'Another product' };
+  h.scope.reviewItems[1] = other;
+  resolve(Response.json({ transcript: 'lux soap' }));
+  await h.settled();
+  assert.equal(h.scope.reviewItems[1], other);
+});
+
+test('cancellation, capture loss, backgrounding and unmount cancel the correction without uploading', async () => {
   for (const action of ['onPointerCancel', 'onLostPointerCapture', 'blur', 'visibilitychange', 'cleanup']) {
     const h = setup();
     h.card.onPointerDown(h.pointer());
-    const rec = h.scope.recognitionRef.current;
+    const rec = h.recordings[0];
     if (action in h.card) h.card[action](h.pointer());
     else if (action === 'cleanup') h.scope.cleanup();
     else { h.scope.document.hidden = true; h.listeners[action](); }
-    assert.equal(rec.stops + rec.aborts, 1, action);
-    rec.onend();
-    assert.equal(rec.starts, 1, action);
+    await h.settled();
+    assert.equal(rec.aborts, 1, action);
+    assert.equal(h.uploads.length, 0, action);
   }
 });
 
@@ -198,9 +276,9 @@ test('controls inside the card do not open the mic; keyboard hold stops on key r
 test('backgrounding and unmount cancel a pending delayed stop', () => {
   for (const action of ['blur', 'cleanup']) {
     const h = setup();
-    h.card.onPointerDown(h.pointer());
+    h.main.onPointerDown(h.pointer());
     const rec = h.scope.recognitionRef.current;
-    h.card.onPointerUp(h.pointer());
+    h.main.onPointerUp(h.pointer());
     if (action === 'cleanup') h.scope.cleanup();
     else h.listeners.blur();
     assert.equal(rec.stops + rec.aborts, 1);
@@ -236,10 +314,10 @@ test('recognized names awaiting brand or size choices never activate card correc
     const h = setup();
     h.scope.reviewItems[1] = item;
     h.card.onPointerDown(h.pointer());
-    assert.equal(h.scope.recognitionRef.current, null);
+    assert.equal(h.recordings.length, 0);
     const element = {};
     h.card.onKeyDown({ key: ' ', target: element, currentTarget: element, preventDefault() {}, repeat: false });
-    assert.equal(h.scope.recognitionRef.current, null);
+    assert.equal(h.recordings.length, 0);
   }
 });
 

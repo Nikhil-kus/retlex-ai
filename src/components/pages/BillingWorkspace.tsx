@@ -5,6 +5,7 @@ import { createProductSuggestions } from '@/lib/product-suggestions';
 import { createVoiceProductMatcher, normalizeVoiceName, voiceQuantityForProduct, totalQuantityPlan } from '@/lib/voice-product-matcher';
 import { parseVoiceItems } from '@/lib/voice-parser';
 import { canCorrectProductByVoice } from '@/lib/voice-review';
+import { startCorrectionRecording } from '@/lib/correction-recording';
 
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
@@ -63,6 +64,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const [isListening, setIsListening] = useState(false);
   const [finalTranscript, setFinalTranscript] = useState("");
   const recognitionRef = useRef<any>(null);
+  const correctionRef = useRef<{ recording: ReturnType<typeof startCorrectionRecording>; request: AbortController } | null>(null);
   const isListeningRef = useRef(false);
   const heldInputRef = useRef<number | string | null>(null);
   const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -456,10 +458,88 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const getSizeVariantsForBrand = (product: any) => product
     ? suggestionsRef.current?.sizes(product) || [] : [];
 
-  const startVoiceInput = (correctionIdx: number | null = null) => {
-    if (recognitionRef.current) return;
-    if (correctionIdx !== null && !canCorrectProductByVoice(reviewItems[correctionIdx])) {
+  const startCorrection = async (idx: number) => {
+    const original = reviewItems[idx];
+    if (!canCorrectProductByVoice(original)) {
       heldInputRef.current = null;
+      return;
+    }
+    const { name, price } = original;
+    const recording = startCorrectionRecording();
+    const request = new AbortController();
+    const session = { recording, request };
+    correctionRef.current = session;
+    setCorrectingItemIdx(idx);
+    setVoiceMessage('');
+    isListeningRef.current = true;
+    setIsListening(true);
+
+    let capturing = true;
+    try {
+      const audio = await recording.audio;
+      capturing = false;
+      if (request.signal.aborted) return;
+      if (!audio) {
+        setVoiceMessage('No recording captured. Hold the card and repeat the product name.');
+        return;
+      }
+      clearVoiceHold();
+      const response = await fetch('/api/voice/correction', {
+        method: 'POST',
+        headers: { 'Content-Type': 'audio/wav' },
+        body: audio,
+        signal: AbortSignal.any([request.signal, AbortSignal.timeout(18_000)]),
+      });
+      const result = await response.json();
+      if (request.signal.aborted) return;
+      if (!response.ok) {
+        setVoiceMessage(result.error || 'Could not transcribe the recording. Hold the card to retry.');
+        return;
+      }
+
+      const corrected = processVoiceTextToItems(result.transcript).items;
+      if (corrected.length !== 1) {
+        setVoiceMessage(corrected.length ? 'Say only one product to correct this card.' : 'No speech heard. Hold the card and repeat the product name.');
+        return;
+      }
+      let replacement = corrected[0];
+      if (canCorrectProductByVoice(replacement)) {
+        setVoiceMessage('Still no reliable match. Hold the card to try again, or choose a suggestion.');
+        return;
+      }
+      if (!replacement.hasExplicitQty) {
+        const quantity = original.parsedQty ?? original.quantity;
+        const unit = original.parsedUnit ?? original.unit;
+        const converted = replacement.productId
+          ? voiceQuantityForProduct(quantity, unit, replacement, original.packetCount)
+          : { quantity, unit };
+        replacement = { ...replacement, ...converted, parsedQty: quantity, parsedUnit: unit,
+          hasExplicitQty: original.hasExplicitQty, packetCount: original.packetCount };
+      }
+      const updated = { ...replacement, suggestions: getSuggestions(replacement) };
+      // A deleted, replaced or manually edited card takes precedence over a late reply.
+      setReviewItems(items => items.map((item, itemIdx) =>
+        itemIdx === idx && item === original && item.name === name && item.price === price ? updated : item));
+      setVoiceMessage(updated.productId ? 'Product corrected.' : 'Product recognized. Choose the correct brand or pack size from the suggestions.');
+    } catch (error) {
+      if (!request.signal.aborted) {
+        setVoiceMessage(capturing && error instanceof Error ? error.message
+          : error instanceof Error && error.name === 'TimeoutError' ? 'Voice correction timed out. Hold the card to retry.'
+          : 'Could not transcribe the recording. Hold the card to retry.');
+      }
+    } finally {
+      if (correctionRef.current === session) {
+        correctionRef.current = null;
+        clearVoiceHold();
+        setCorrectingItemIdx(null);
+      }
+    }
+  };
+
+  const startVoiceInput = (correctionIdx: number | null = null) => {
+    if (recognitionRef.current || correctionRef.current) return;
+    if (correctionIdx !== null) {
+      void startCorrection(correctionIdx);
       return;
     }
     if (voiceEngine.engine === 'vosk' && (!voiceEngine.resources?.model.ready || !voiceEngine.grammar?.productPhrases)) {
@@ -476,8 +556,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       return;
     }
 
-    const correctionItem = correctionIdx === null ? null : reviewItems[correctionIdx];
-    setCorrectingItemIdx(correctionIdx);
     setVoiceMessage('');
 
     baseReviewItemsRef.current = [...reviewItems];
@@ -575,9 +653,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         // ── [/PROVE] ─────────────────────────────────────────────────────────
 
         setFinalTranscript(fullText);
-        // Keep the touched card stable; replace it once the final result arrives.
-        if (correctionIdx !== null) return;
-
         if (fullText.length > 1) {
             // ── [PROVE] record the exact query passed into processing ─────────
             if (_isDebug) {
@@ -764,31 +839,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
           try { recognition.start(); return; } catch (_) { stopVoiceInput(); }
         }
         recognitionRef.current = null;
-        setCorrectingItemIdx(null);
-        if (correctionIdx !== null && correctionItem) {
-          const corrected = processVoiceTextToItems(globalTranscriptRef.current).items;
-          if (corrected.length !== 1) {
-            setVoiceMessage(corrected.length ? 'Say only one product to correct this card.' : 'No speech heard. Hold the card and repeat the product name.');
-            return;
-          }
-          let replacement = corrected[0];
-          if (!replacement.hasExplicitQty) {
-            const quantity = correctionItem.parsedQty ?? correctionItem.quantity;
-            const unit = correctionItem.parsedUnit ?? correctionItem.unit;
-            const converted = replacement.productId
-              ? voiceQuantityForProduct(quantity, unit, replacement, correctionItem.packetCount)
-              : { quantity, unit };
-            replacement = { ...replacement, ...converted, parsedQty: quantity, parsedUnit: unit,
-              hasExplicitQty: correctionItem.hasExplicitQty, packetCount: correctionItem.packetCount };
-          }
-          const updated = { ...replacement, suggestions: getSuggestions(replacement) };
-          // Do not overwrite another row if this item was removed while recognizing.
-          setReviewItems(items => items.map((item, idx) =>
-            idx === correctionIdx && item === correctionItem ? updated : item));
-          setVoiceMessage(updated.productId ? 'Product corrected.' : canCorrectProductByVoice(updated)
-            ? 'Still no reliable match. Hold the card to try again, or choose a suggestion.'
-            : 'Product recognized. Choose the correct brand or pack size from the suggestions.');
-        }
     };
 
     try {
@@ -799,12 +849,11 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         isListeningRef.current = false;
         heldInputRef.current = null;
         recognitionRef.current = null;
-        setCorrectingItemIdx(null);
         setVoiceMessage('Could not start the microphone. Hold again to retry.');
     }
   };
 
-  const stopVoiceInput = () => {
+  const clearVoiceHold = () => {
     if (releaseTimerRef.current !== null) {
       clearTimeout(releaseTimerRef.current);
       releaseTimerRef.current = null;
@@ -812,6 +861,21 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     heldInputRef.current = null;
     isListeningRef.current = false;
     setIsListening(false);
+  };
+
+  const abortCorrection = () => {
+    const correction = correctionRef.current;
+    correctionRef.current = null;
+    correction?.request.abort();
+    correction?.recording.abort();
+  };
+
+  const stopVoiceInput = () => {
+    clearVoiceHold();
+    if (correctionRef.current) {
+      abortCorrection();
+      setCorrectingItemIdx(null);
+    }
     if (recognitionRef.current) {
       try { recognitionRef.current.stop(); } catch(e) {}
     }
@@ -821,12 +885,18 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     heldInputRef.current = null;
     if (!isListeningRef.current || releaseTimerRef.current !== null) return;
     // Keep the last half-second of speech, including results delivered after release.
-    releaseTimerRef.current = setTimeout(stopVoiceInput, 500);
+    releaseTimerRef.current = setTimeout(() => {
+      const correction = correctionRef.current;
+      if (correction) {
+        clearVoiceHold();
+        correction.recording.stop();
+      } else stopVoiceInput();
+    }, 500);
   };
 
   const holdToSpeak = (correctionIdx: number | null = null) => ({
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
-      if (!event.isPrimary || event.button !== 0 || recognitionRef.current) return;
+      if (!event.isPrimary || event.button !== 0 || recognitionRef.current || correctionRef.current) return;
       if (correctionIdx !== null && (event.target as HTMLElement).closest('button, input, select, textarea, a')) return;
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
@@ -849,7 +919,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
       if (event.target !== event.currentTarget || ![' ', 'Enter'].includes(event.key)) return;
       event.preventDefault();
-      if (event.repeat || recognitionRef.current) return;
+      if (event.repeat || recognitionRef.current || correctionRef.current) return;
       heldInputRef.current = event.key;
       startVoiceInput(correctionIdx);
     },
@@ -885,6 +955,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         releaseTimerRef.current = null;
       }
       isListeningRef.current = false;
+      abortCorrection();
       const recognition = recognitionRef.current;
       recognitionRef.current = null;
       try { recognition?.abort(); } catch (_) {}
@@ -1424,7 +1495,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     setReviewItems([]);
     setShowCartSheet(true); // show cart bottom sheet after adding items
     
-    if (isListeningRef.current) {
+    if (isListeningRef.current || correctionRef.current) {
       stopVoiceInput();
     }
   };
@@ -1556,14 +1627,14 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                 <div className="flex flex-col" style={{height: '100%'}}>
 
                   {/* Live transcript strip */}
-                  {isListening && finalTranscript && (
+                  {isListening && correctingItemIdx === null && finalTranscript && (
                     <div className="mx-4 mt-3 px-3 py-2 bg-rose-50 border border-rose-100 rounded-xl flex-shrink-0">
                       <p className="text-xs text-rose-600 leading-relaxed line-clamp-2">{finalTranscript}</p>
                     </div>
                   )}
 
                   {/* ── DEBUG PERF PANEL — remove after testing ── */}
-                  {isListening && perfStats && (
+                  {isListening && correctingItemIdx === null && perfStats && (
                     <div className="mx-4 mt-2 px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl flex-shrink-0 font-mono">
                       <p className="text-[10px] font-bold text-yellow-400 mb-1">⏱ PERF · {perfStats.items} items</p>
                       <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-[10px] text-slate-300">
@@ -1665,7 +1736,9 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                           )}
                           {canCorrectProductByVoice(item) && (
                             <p className="mt-2 text-xs font-semibold text-rose-600" aria-live="polite">
-                              {isListening && correctingItemIdx === idx ? 'Listening… release to correct this product' : 'Hold card to correct by voice'}
+                              {correctingItemIdx === idx
+                                ? isListening ? 'Listening… release to correct this product' : 'Transcribing product…'
+                                : 'Hold card to correct by voice'}
                             </p>
                           )}
 
