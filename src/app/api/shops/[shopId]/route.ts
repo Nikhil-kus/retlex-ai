@@ -1,3 +1,4 @@
+import { authorize } from '@/lib/shop-authorization';
 /**
  * /api/shops/[shopId]
  * ─────────────────────────────────────────────────────────────────────────────
@@ -15,8 +16,8 @@
  */
 
 import { NextResponse } from 'next/server';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+
+import { serverDb } from '@/lib/server-db';
 import type { Shop } from '@/types';
 import { isShopType, shopTypeName } from '@/lib/shop-types';
 
@@ -28,13 +29,16 @@ type Params = { params: Promise<{ shopId: string }> };
 
 export async function GET(_req: Request, { params }: Params) {
   try {
+    const access = await authorize(_req, (await params).shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
     const { shopId } = await params;
     if (!shopId) {
       return NextResponse.json({ error: 'Shop ID required' }, { status: 400 });
     }
 
-    const shopDoc = await getDoc(doc(db, 'shops', shopId));
-    if (!shopDoc.exists()) {
+    const shopDoc = await db.collection('shops').doc(shopId).get();
+    if (!shopDoc.exists) {
       return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
     }
 
@@ -43,7 +47,7 @@ export async function GET(_req: Request, { params }: Params) {
     // Backfill qrCodeId if missing — happens for shops created before this field existed
     if (!data.qrCodeId) {
       const qrCodeId = generateQrCodeId();
-      await updateDoc(doc(db, 'shops', shopId), { qrCodeId });
+      await db.collection('shops').doc(shopId).update({ qrCodeId });
       data.qrCodeId = qrCodeId;
     }
 
@@ -66,6 +70,9 @@ export async function PUT(request: Request, { params }: Params) {
     }
 
     const data = await request.json();
+    const access = await authorize(request, (await params).shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
 
     if (data.shopType !== undefined && !isShopType(data.shopType)) {
       return NextResponse.json({ error: 'Invalid shop category' }, { status: 400 });
@@ -78,8 +85,8 @@ export async function PUT(request: Request, { params }: Params) {
 
     // TODO: When auth is added, verify request.user.uid owns this shopId
 
-    const shopDoc = await getDoc(doc(db, 'shops', shopId));
-    if (!shopDoc.exists()) {
+    const shopDoc = await db.collection('shops').doc(shopId).get();
+    if (!shopDoc.exists) {
       return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
     }
 
@@ -107,7 +114,7 @@ export async function PUT(request: Request, { params }: Params) {
       updateData.logoUrl = data.logoUrl;
     }
 
-    await updateDoc(doc(db, 'shops', shopId), updateData);
+    await db.collection('shops').doc(shopId).update(updateData);
     const updated: Shop = { id: shopId, ...existing, ...updateData };
     return NextResponse.json(updated);
   } catch (error: any) {

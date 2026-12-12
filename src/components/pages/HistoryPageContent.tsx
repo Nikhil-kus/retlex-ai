@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 /**
  * HistoryPageContent — extracted from src/app/history/page.tsx
@@ -24,7 +25,7 @@ export default function HistoryPageContent({ shop, shopId }: Props) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch(`/api/bills?shopId=${shopId}`)
+    merchantFetch(`/api/bills?shopId=${shopId}`)
       .then(r => r.json())
       .then(data => { if (Array.isArray(data)) setBills(data); })
       .finally(() => setLoading(false));

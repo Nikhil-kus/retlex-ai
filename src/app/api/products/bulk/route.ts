@@ -1,25 +1,31 @@
+import { authorize } from '@/lib/shop-authorization';
 import { NextResponse } from 'next/server';
-import { collection, addDoc, getDocs, query, where, doc, updateDoc } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+
+import { serverDb } from '@/lib/server-db';
 
 export async function POST(request: Request) {
   try {
     const { shopId, items, businessTypeId } = await request.json();
+    const access = await authorize(request, shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
     
     if (!shopId || !items || !Array.isArray(items)) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
     }
 
+    if (items.some((item: { shopId?: string }) => item.shopId !== undefined && item.shopId !== shopId))
+      return NextResponse.json({ error: 'Mixed shop request' }, { status: 403 });
     // Optional: update the shop's business type if provided
     if (businessTypeId) {
-      await updateDoc(doc(db, "shops", shopId), { businessTypeId });
+      await db.collection("shops").doc(shopId).update({ businessTypeId });
     }
 
     const createdItems = [];
     for (const item of items) {
       // Check if it already exists
-      const q = query(collection(db, "products"), where("shopId", "==", shopId), where("name", "==", item.name));
-      const existing = await getDocs(q);
+      const q = db.collection("products").where("shopId", "==", shopId).where("name", "==", item.name);
+      const existing = await q.get();
 
       if (existing.empty) {
         const prodData = {
@@ -30,7 +36,7 @@ export async function POST(request: Request) {
           price: 0, // Default to 0, owner must update
           costPrice: 0,
         };
-        const docRef = await addDoc(collection(db, "products"), prodData);
+        const docRef = await db.collection("products").add(prodData);
         createdItems.push({ id: docRef.id, ...prodData });
       }
     }

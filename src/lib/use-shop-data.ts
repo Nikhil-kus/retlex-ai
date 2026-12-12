@@ -1,11 +1,12 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 /**
  * src/lib/use-shop-data.ts
  * ─────────────────────────────────────────────────────────────────────────────
  * Reusable hooks for fetching shop-scoped data.
  *
- * These hooks replace the scattered `fetch('/api/shop')` + `fetch('/api/products?shopId=...')`
+ * These hooks replace the scattered `merchantFetch('/api/shop')` + `merchantFetch('/api/products?shopId=...')`
  * patterns in every page. They use the ShopContext for the shopId and
  * sessionStorage for caching.
  *
@@ -64,7 +65,7 @@ export function useCatalog(): UseCatalogResult {
 
         // Data is stale — refresh in the background without showing a loading state.
         try {
-          const res = await fetch(`/api/products?shopId=${shopId}`);
+          const res = await merchantFetch(`/api/products?shopId=${shopId}`);
           if (res.ok) {
             const data: Product[] = await res.json();
             catalogCache.set(shopId, data);
@@ -82,7 +83,7 @@ export function useCatalog(): UseCatalogResult {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/products?shopId=${shopId}`);
+      const res = await merchantFetch(`/api/products?shopId=${shopId}`);
       if (!res.ok) throw new Error('Failed to fetch catalog');
       const data: Product[] = await res.json();
       catalogCache.set(shopId, data);
@@ -128,7 +129,7 @@ export function useBills(): UseBillsResult {
     setLoading(true);
     setError(null);
     try {
-      const res = await fetch(`/api/bills?shopId=${shopId}`);
+      const res = await merchantFetch(`/api/bills?shopId=${shopId}`);
       if (!res.ok) throw new Error('Failed to fetch bills');
       const data: Bill[] = await res.json();
       setBills(data);

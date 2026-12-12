@@ -1,3 +1,4 @@
+import { authorize } from '@/lib/shop-authorization';
 import { NextResponse } from 'next/server';
 
 /**
@@ -12,6 +13,8 @@ export async function POST(request: Request) {
   let imageBase64 = '';
   try {
     const body = await request.json();
+    const access = await authorize(request, undefined);
+    if (access instanceof Response) return access;
     imageBase64 = body.imageBase64 || '';
     if (!imageBase64) return NextResponse.json({ error: 'No image provided' }, { status: 400 });
 

@@ -77,18 +77,22 @@ export function useVoiceEngine(products: readonly VoiceProduct[]) {
   return { engine, setEngine, resources, progress, message, grammar, prepare, cancel, restore, createRecognition };
 }
 
-export default function VoiceEngineControl({ voice, busy, onRestore }: {
-  voice: ReturnType<typeof useVoiceEngine>; busy: boolean; onRestore: () => void;
+export default function VoiceEngineControl({ voice, busy, onRestore, onConnect }: {
+  voice: ReturnType<typeof useVoiceEngine>; busy: boolean; onRestore: () => void; onConnect: () => void;
 }) {
   const [expanded, setExpanded] = useState(false);
   return <div className="min-w-0 shrink-0 border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs">
     <button type="button" onClick={() => setExpanded(value => !value)} aria-expanded={expanded}
       aria-controls="voice-engine-settings" className="flex w-full items-center justify-between py-1 text-left font-semibold text-slate-700">
       <span>Voice: {voice.engine === 'browser' ? 'Current recognition' : 'Vosk offline · experimental'}</span>
-      <span>{expanded ? 'Hide settings' : 'Test Vosk'}</span>
+      <span>{expanded ? 'Hide settings' : 'Voice settings'}</span>
     </button>
     {expanded && <div id="voice-engine-settings" className="mt-2 max-h-[38vh] space-y-3 overflow-y-auto pb-2">
       <p className="text-slate-600">Compare Hindi voice recognition using your store inventory. Review every product and quantity before adding to a bill.</p>
+      {voice.engine === 'browser' && <div>
+        <p>For unclear products, Retlex sends a short audio clip and shop vocabulary to Gnani for a second transcript.</p>
+        <button type="button" disabled={busy} onClick={onConnect} className="font-semibold text-indigo-700">Sign in for voice correction</button>
+      </div>}
       <fieldset disabled={busy} className="flex flex-wrap gap-4 disabled:opacity-50">
         <legend className="sr-only">Recognition engine</legend>
         <label className="flex items-center gap-2"><input type="radio" name="voice-engine" checked={voice.engine === 'browser'} onChange={onRestore} />Current (default)</label>

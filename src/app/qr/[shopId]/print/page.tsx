@@ -1,14 +1,15 @@
-import { collection, getDocs, query, where } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+
+import { serverDb } from '@/lib/server-db';
 import { headers } from "next/headers";
 import QRCode from "qrcode";
 export const dynamic = 'force-dynamic';
 
 export default async function QRPrintPage({ params }: { params: Promise<{ shopId: string }> }) {
+  const db = await serverDb();
   const { shopId } = await params;
 
-  const shopQuery = query(collection(db, "shops"), where("qrCodeId", "==", shopId));
-  const shopSnapshot = await getDocs(shopQuery);
+  const shopQuery = db.collection("shops").where("qrCodeId", "==", shopId);
+  const shopSnapshot = await shopQuery.get();
   const shop = shopSnapshot.empty
     ? null
     : ({ id: shopSnapshot.docs[0].id, ...shopSnapshot.docs[0].data() } as any);

@@ -1,3 +1,5 @@
+import { authorize } from '@/lib/shop-authorization';
+
 const MAX_WAV_BYTES = 44 + 16_000 * 2 * 12;
 const MIN_WAV_BYTES = 44 + 16_000 * 2 / 10;
 const GNANI_STT_URL = 'https://api.vachana.ai/stt/v3';
@@ -54,11 +56,25 @@ export async function POST(request: Request) {
   const audio = bytes.subarray(0, length);
   if (!validWav(audio)) return errorResponse('Invalid or too short recording. Hold the card and repeat the product name.', 400);
 
+  const shopId = request.headers.get('x-retlex-shop');
+  const access = await authorize(request, shopId);
+  if (access instanceof Response) return access;
+
   const form = new FormData();
   form.set('audio_file', new Blob([audio], { type: 'audio/wav' }), 'correction.wav');
   form.set('model', 'prisma-v3.0');
   form.set('language_code', 'hi-IN,en-IN');
   form.set('format', 'codemix');
+
+  try {
+    const encoded = request.headers.get('x-retlex-terms') || '%5B%5D';
+    if (encoded.length > 5000) throw new Error();
+    const terms = JSON.parse(decodeURIComponent(encoded));
+    if (!Array.isArray(terms) || terms.length > 200 || terms.some(t => typeof t !== 'string' || !t.trim() || t.length > 80)) throw new Error();
+    if (terms.length) form.set('keyterms', JSON.stringify(terms));
+  } catch {
+    return errorResponse('Invalid catalog hints.', 400);
+  }
 
   const timeout = AbortSignal.timeout(12_000);
   try {

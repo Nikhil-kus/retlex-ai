@@ -1,3 +1,4 @@
+import { saveOrderThenMessage } from './save-order-message';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
@@ -28,10 +29,11 @@ for (const page of ['billing', 'customer']) {
     let posts = 0;
     let saved: any;
     let failure = false;
-    let resolveSave: ((value: { ok: boolean }) => void) | undefined;
+    let resolveSave: ((value: { ok: boolean; json: () => Promise<unknown> }) => void) | undefined;
     let collapsed = false;
     const whatsapp: { phone: string; message: string }[] = [];
     const scope: any = {
+      demo: false,
       cart: [{ productId: 'tea', name: 'Tea', quantity: 1, price: 20, unit: 'pc' }],
       customerInfo: { name: '', phone: '', status: 'PAID', paymentMethod: 'CASH' },
       savingBill: false,
@@ -41,7 +43,7 @@ for (const page of ['billing', 'customer']) {
       setCustomerInfo: (value: any) => { scope.customerInfo = value; },
       setMode: () => {},
       calculateItemTotal: (item: any) => item.price * item.quantity,
-      generateWhatsAppMessage,
+      generateWhatsAppMessage, saveOrderThenMessage,
       openWhatsAppChat: (phone: string, message: string) => { whatsapp.push({ phone, message }); },
       fetchBills: () => {},
       alert: () => {},
@@ -49,9 +51,10 @@ for (const page of ['billing', 'customer']) {
       fetch: async (_url: string, options: { body: string }) => {
         posts++;
         saved = { id: 'saved', createdAt: new Date().toISOString(), ...JSON.parse(options.body) };
-        return new Promise<{ ok: boolean }>(resolve => { resolveSave = resolve; });
+        return new Promise<{ ok: boolean; json: () => Promise<unknown> }>(resolve => { resolveSave = resolve; });
       },
     };
+    scope.merchantFetch = (url: string, options: { body: string }) => scope.fetch(url, options);
     const handleGenerateBill = new Function('scope', `with (scope) { ${saveCode}; return handleGenerateBill; }`)(scope);
     const Icon = () => null;
     const CartBottomSheet = new Function('scope', `with (scope) { ${sheetCode}; return CartBottomSheet; }`)({
@@ -79,12 +82,16 @@ for (const page of ['billing', 'customer']) {
     }
     return {
       scope,
+      retry: handleGenerateBill,
       enter: (field: 'name' | 'phone', value: string) => {
         return find('input', props => field === 'name' ? props.type === 'text' : props.type === 'tel')
           .onChange({ target: { value } });
       },
       submit: () => find('button', props => String(props.children).includes('Generate Bill')).onClick(),
-      finish: () => { assert.ok(resolveSave); resolveSave({ ok: !failure }); },
+      finish: () => { assert.ok(resolveSave); resolveSave({ ok: !failure, json: async () => ({
+        id: 'saved', status: page === 'customer' ? 'UNPAID' : saved.status, totalAmount: 20,
+        items: [{ name: 'Tea', quantity: 1, unit: 'pc', total: 20 }],
+      }) }); },
       fail: () => { failure = true; },
       get posts() { return posts; },
       get saved() { return saved; },
@@ -107,16 +114,18 @@ for (const page of ['billing', 'customer']) {
       assert.equal(flow.scope.cart.length, 1);
       const saving = flow.enter('phone', '9876543210');
       assert.equal(flow.posts, 1);
-      assert.equal(flow.whatsapp.length, 1, 'WhatsApp must open synchronously when the number is completed');
-      assert.equal(flow.whatsapp[0].phone, '9876543210');
-      assert.ok(flow.whatsapp[0].message.includes('Tea (1 pc)'));
-      assert.ok(flow.whatsapp[0].message.includes('Total Amount: ₹20.00'));
+      assert.equal(flow.whatsapp.length, 0, 'WhatsApp waits for persistence');
       assert.equal(flow.saved.customerName, 'Anita Sharma');
       assert.equal(flow.saved.customerPhone, '9876543210');
       assert.equal(flow.scope.customerInfo.name, '  Anita Sharma  ', 'Keep details while saving');
       assert.equal(flow.scope.savingBill, true);
       flow.finish();
       await saving;
+      assert.equal(flow.whatsapp.length, 1);
+      assert.equal(flow.whatsapp[0].phone, '9876543210');
+      assert.ok(flow.whatsapp[0].message.includes('Tea (1 pc)'));
+      assert.ok(flow.whatsapp[0].message.includes('Total Amount: ₹20.00'));
+      assert.ok(flow.whatsapp[0].message.includes(page === 'customer' ? 'Status: Unpaid' : 'Status: Paid'));
       assert.equal(flow.scope.savingBill, false);
       assert.equal(flow.scope.cart.length, 0);
       assert.equal(flow.collapsed, true);
@@ -131,7 +140,7 @@ for (const page of ['billing', 'customer']) {
     const flow = setup();
     const saving = flow.enter('phone', '9876543210');
     assert.equal(flow.saved.customerName, null);
-    assert.equal(flow.whatsapp.length, 1);
+    assert.equal(flow.whatsapp.length, 0);
     flow.finish();
     await saving;
     const markup = renderToStaticMarkup(React.createElement(BillingBillSection, {
@@ -158,9 +167,33 @@ for (const page of ['billing', 'customer']) {
     const saving = flow.enter('phone', '9876543210');
     flow.enter('phone', '9876543210');
     assert.equal(flow.posts, 1);
-    assert.equal(flow.whatsapp.length, 1);
+    assert.equal(flow.whatsapp.length, 0);
     flow.finish();
     await saving;
+  });
+
+  test(`${page}: a WhatsApp failure after saving keeps one successful order`, async () => {
+    const flow = setup();
+    flow.scope.openWhatsAppChat = () => { throw new Error('Popup blocked'); };
+    const saving = flow.enter('phone', '9876543210');
+    assert.equal(flow.posts, 1);
+    flow.finish();
+    await saving;
+    assert.equal(flow.posts, 1);
+    assert.equal(flow.scope.cart.length, 0);
+    assert.equal(flow.collapsed, true);
+    await flow.retry();
+    assert.equal(flow.posts, 1);
+  });
+
+  test(`${page}: unpaid persistence produces an unpaid message`, async () => {
+    const flow = setup();
+    flow.scope.customerInfo.status = 'UNPAID';
+    const saving = flow.enter('phone', '9876543210');
+    assert.equal(flow.whatsapp.length, 0);
+    flow.finish();
+    await saving;
+    assert.match(flow.whatsapp[0].message, /Status: Unpaid/);
   });
 
   test(`${page}: a failed save keeps the entered name and bill open`, async () => {
@@ -174,5 +207,6 @@ for (const page of ['billing', 'customer']) {
     assert.equal(flow.scope.cart.length, 1);
     assert.equal(flow.scope.savingBill, false);
     assert.equal(flow.collapsed, false);
+    assert.equal(flow.whatsapp.length, 0);
   });
 }

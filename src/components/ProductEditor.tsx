@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 import { useState, useEffect, useRef } from 'react';
 import { createPortal } from 'react-dom';
 import { Package, Camera, Sparkles, Upload, Trash, X } from 'lucide-react';
@@ -132,7 +133,7 @@ const mergedCategories = Array.from(new Set([...suggestedCategories, ...SHOP_PRO
     try {
       const [aiRes, bgRes] = await Promise.allSettled([
         // AI analysis
-        fetch('/api/products/analyze-image', {
+        merchantFetch('/api/products/analyze-image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ imageBase64: compressed })
@@ -143,7 +144,7 @@ const mergedCategories = Array.from(new Set([...suggestedCategories, ...SHOP_PRO
         }),
 
         // Background removal
-        fetch('/api/products/process-image', {
+        merchantFetch('/api/products/process-image', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ imageBase64: compressed })
@@ -216,7 +217,7 @@ const mergedCategories = Array.from(new Set([...suggestedCategories, ...SHOP_PRO
     setDeleting(true);
     setFormError(null);
     try {
-      const res = await fetch(`/api/products/${id}`, { method: 'DELETE' });
+      const res = await merchantFetch(`/api/products/${id}`, { method: 'DELETE' });
       if (!res.ok) throw new Error('Could not delete the product. Please try again.');
       setIsModalOpen(false);
       resetForm();
@@ -245,7 +246,7 @@ const mergedCategories = Array.from(new Set([...suggestedCategories, ...SHOP_PRO
     setSaving(true);
     setFormError(null);
     try {
-      const res = await fetch(url, {
+      const res = await merchantFetch(url, {
         method,
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload)

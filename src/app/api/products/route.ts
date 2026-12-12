@@ -1,19 +1,23 @@
+import { authorize } from '@/lib/shop-authorization';
 import { NextResponse } from 'next/server';
-import { collection, addDoc, getDocs, getDoc, doc, query, where, orderBy } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+
+import { serverDb } from '@/lib/server-db';
 import { generateLocalAliases } from "@/lib/alias-utils";
 import { getShopType } from '@/lib/shop-types';
 
 export async function GET(request: Request) {
   try {
+    const access = await authorize(request, new URL(request.url).searchParams.get('shopId'));
+    if (access instanceof Response) return access;
+    const db = await serverDb();
     const { searchParams } = new URL(request.url);
     const shopId = searchParams.get('shopId');
     const search = searchParams.get('q');
 
     if (!shopId) return NextResponse.json({ error: 'Shop ID required' }, { status: 400 });
 
-    const q = query(collection(db, "products"), where("shopId", "==", shopId));
-    const querySnapshot = await getDocs(q);
+    const q = db.collection("products").where("shopId", "==", shopId);
+    const querySnapshot = await q.get();
     let products = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
 
     if (search) {
@@ -49,12 +53,15 @@ export async function GET(request: Request) {
 export async function POST(request: Request) {
   try {
     const data = await request.json();
+    const access = await authorize(request, data.shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
     if (!data.shopId || !data.name || !data.sellingPrice || !data.unit) {
       return NextResponse.json({ error: 'Missing required fields' }, { status: 400 });
     }
 
-    const shop = await getDoc(doc(db, 'shops', data.shopId));
-    if (!shop.exists()) return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
+    const shop = await db.collection('shops').doc(data.shopId).get();
+    if (!shop.exists) return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
 
     // Use manually provided aliases if available; otherwise, auto-generate via Gemini
     let aliases = data.localAliases;
@@ -75,11 +82,11 @@ export async function POST(request: Request) {
       packetUnit: data.unit === 'pkt' ? data.packetUnit : null,
       category: data.category || null,
       imageUrl: data.imageUrl || null,
-      shopType: getShopType(shop.data()),
+      shopType: getShopType(shop.data()!),
       shopId: data.shopId
     };
     
-    const docRef = await addDoc(collection(db, "products"), newProduct);
+    const docRef = await db.collection("products").add(newProduct);
     const product = { id: docRef.id, ...newProduct };
 
     return NextResponse.json(product);

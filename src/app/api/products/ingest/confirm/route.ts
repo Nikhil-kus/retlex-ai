@@ -1,3 +1,4 @@
+import { authorize } from '@/lib/shop-authorization';
 /**
  * POST /api/products/ingest/confirm
  * ─────────────────────────────────────────────────────────────────────────────
@@ -10,11 +11,8 @@
  */
 
 import { NextResponse } from 'next/server';
-import {
-  collection, addDoc, getDocs, query, where,
-  doc, setDoc, getDoc,
-} from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+
+import { serverDb } from '@/lib/server-db';
 import { generateLocalAliases } from '@/lib/alias-utils';
 
 interface ConfirmedProduct {
@@ -34,15 +32,18 @@ interface ConfirmedProduct {
 export async function POST(request: Request) {
   try {
     const { shopId, products } = await request.json();
+    const access = await authorize(request, shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
 
     if (!shopId || !Array.isArray(products) || products.length === 0) {
       return NextResponse.json({ error: 'Missing shopId or products' }, { status: 400 });
     }
 
+    if (products.some((item: { shopId?: string }) => item.shopId !== undefined && item.shopId !== shopId))
+      return NextResponse.json({ error: 'Mixed shop request' }, { status: 403 });
     // Fetch existing shop product names to prevent duplicates
-    const existingSnap = await getDocs(
-      query(collection(db, 'products'), where('shopId', '==', shopId))
-    );
+    const existingSnap = await db.collection('products').where('shopId', '==', shopId).get();
     const existingNames = new Set(
       existingSnap.docs.map(d => ((d.data() as any).name || '').toLowerCase().trim())
     );
@@ -90,40 +91,9 @@ export async function POST(request: Request) {
         };
 
         // Save to shop products
-        const docRef = await addDoc(collection(db, 'products'), productDoc);
+        await db.collection('products').add(productDoc);
         saved.push(name);
         existingNames.add(nameKey); // prevent duplicates within same batch
-
-        // ── Upsert to globalCatalog ──────────────────────────────────────────
-        // Use provided globalCatalogId or derive a stable ID from the name
-        const globalId = product.globalCatalogId ||
-          `gc_${nameKey.replace(/\s+/g, '_').replace(/[^a-z0-9_]/g, '').slice(0, 60)}`;
-
-        const globalRef = doc(db, 'globalCatalog', globalId);
-        const globalSnap = await getDoc(globalRef);
-
-        if (!globalSnap.exists()) {
-          // New global entry
-          await setDoc(globalRef, {
-            name,
-            localName: product.localName || null,
-            brand: product.brand || null,
-            category: product.category || 'Other',
-            baseUnit,
-            baseQuantity: productDoc.baseQuantity,
-            price: productDoc.price,
-            imageUrl: product.imageUrl || null,
-            createdAt: new Date().toISOString(),
-            sourceShopId: shopId,
-            sourceProductId: docRef.id,
-          });
-        } else {
-          // Existing entry — only update image if we have one and it doesn't
-          const existing = globalSnap.data();
-          if (!existing.imageUrl && product.imageUrl) {
-            await setDoc(globalRef, { imageUrl: product.imageUrl }, { merge: true });
-          }
-        }
 
       } catch (err: any) {
         console.error(`Failed to save product "${name}":`, err);

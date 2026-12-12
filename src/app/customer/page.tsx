@@ -1,14 +1,23 @@
 'use client';
+const merchantFetch = async (input: string, init?: RequestInit) => {
+  const id = window.location.pathname.split('/')[1];
+  if (!id || id === 'customer') return Response.json({ error: 'Open your shop customer link.' }, { status: 400 });
+  if (input.startsWith('/api/bills') && !init) return Response.json([]);
+  if (input.startsWith('/api/vision')) return Response.json({ error: 'Choose products from the catalog.' }, { status: 403 });
+  const target = '/api/customer/' + encodeURIComponent(id) + (input.startsWith('/api/products') ? '?catalog=1' : '');
+  return fetch(target, init);
+};
 import Fuse from 'fuse.js';
 import React from 'react';
 import { useState, useEffect, useRef } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search, Camera, FileText, Upload, Plus, Minus, Trash, CheckCircle, TriangleAlert, ShoppingCart, X, Package } from 'lucide-react';
-import { generateWhatsAppMessage, openWhatsAppChat } from '@/lib/whatsapp-utils';
+import { saveOrderThenMessage } from '@/lib/save-order-message';
+import { openWhatsAppChat } from '@/lib/whatsapp-utils';
 import { getBillLabel, getBillNumber, getBillIdentifier, formatProductPackSize } from '@/lib/bill-utils';
 import { transliterateHinglishToHindi } from '@/lib/transliterate';
 import { useHindi, CATEGORY_HINDI, CATEGORY_IMAGES } from '@/lib/hindi-context';
-import { shopCache, catalogCache, voicePrefsCache } from '@/lib/session-cache';
+import { voicePrefsCache } from '@/lib/session-cache';
 
 const cleanProductName = (name: string) => {
   return name
@@ -67,14 +76,14 @@ const getClosestWordSyllableCount = (query: string, cand: any, isHindi: boolean)
   const compareQuery = isQueryHindi ? query : transliterateHinglishToHindi(query);
 
   const options: string[] = [];
-  
+
   if (cand.localName) options.push(cand.localName);
   if (cand.name) {
     options.push(cand.name);
     const transName = transliterateHinglishToHindi(cand.name);
     if (transName !== cand.name.toLowerCase()) options.push(transName);
   }
-  
+
   if (Array.isArray(cand.localAliases)) {
     cand.localAliases.forEach((alias: any) => {
       if (typeof alias === 'string') {
@@ -105,7 +114,7 @@ const getClosestWordSyllableCount = (query: string, cand: any, isHindi: boolean)
       .replace(/[.,\/#!$%\^&\*;:{}=\-_`~()]/g, " ")
       .split(/\s+/)
       .filter(w => w.length > 0);
-    
+
     const windowSize = queryWords.length;
     for (let start = 0; start <= candWords.length - windowSize; start++) {
       const subSeq = candWords.slice(start, start + windowSize).join(" ");
@@ -148,10 +157,10 @@ export default function CustomerPage() {
     const val1 = w1.trim().toLowerCase();
     const val2 = w2.trim().toLowerCase();
     if (val1 === val2) return true;
-    
+
     // Short words must match exactly to prevent false overlaps (numbers/units like do, to, 1, 2, kg, pc)
     if (val1.length <= 3 || val2.length <= 3) return false;
-    
+
     const dist = getLevenshteinDistance(val1, val2);
     const maxAllowedDist = val1.length >= 6 ? 2 : 1;
     return dist <= maxAllowedDist;
@@ -168,22 +177,22 @@ export default function CustomerPage() {
   const mergeOverlappingStrings = (s1: string, s2: string) => {
     if (!s1) return s2 || "";
     if (!s2) return s1 || "";
-    
+
     // Strip Android auto-punctuation to fix overlap matching
     s1 = s1.replace(/[.,!?।]/g, '');
     s2 = s2.replace(/[.,!?।]/g, '');
 
     const s1Lower = s1.trim().toLowerCase();
     const s2Lower = s2.trim().toLowerCase();
-    
+
     if (s1Lower === s2Lower) return s1.trim();
-    
+
     const words1 = s1.trim().split(/\s+/);
     const words2 = s2.trim().split(/\s+/);
 
     let maxOverlap = 0;
     const minLen = Math.min(words1.length, words2.length);
-    
+
     for (let i = 1; i <= minLen; i++) {
         const slice1 = words1.slice(-i);
         const slice2 = words2.slice(0, i);
@@ -191,7 +200,7 @@ export default function CustomerPage() {
             maxOverlap = i;
         }
     }
-    
+
     if (maxOverlap > 0) {
         return words1.slice(0, words1.length - maxOverlap).concat(words2).join(" ");
     }
@@ -262,7 +271,7 @@ export default function CustomerPage() {
       'che': 6, 'छह': 6, 'chhe': 6, 'chay': 6, 'छय': 6, 'saat': 7, 'सात': 7, 'aath': 8, 'आठ': 8, 'nau': 9, 'नौ': 9, 'das': 10, 'दस': 10,
       'gyarah': 11, 'ग्यारह': 11, 'barah': 12, 'बारह': 12, 'bara': 12, 'बारा': 12,
       'tera': 13, 'तेरा': 13, 'तेरह': 13, 'chauda': 14, 'चौदह': 14, 'चौदा': 14,
-      'pandrah': 15, 'पंद्रह': 15, 
+      'pandrah': 15, 'पंद्रह': 15,
       'bees': 20, 'बीस': 20, 'ikkis': 21, 'इक्कीस': 21, 'ikais': 21, 'इकाईस': 21,
       'bais': 22, 'बाइस': 22, 'teis': 23, 'तेइस': 23, 'chaubis': 24, 'चौबीस': 24,
       'pachees': 25, 'पच्चीस': 25, 'tees': 30, 'तीस': 30,
@@ -380,7 +389,7 @@ export default function CustomerPage() {
 
       if (isNumber && !isNaN(parsedNum)) {
         let finalUnit = parsedUnitStr || "pc";
-        
+
         if (pendingName.length > 0) {
           if (hasLeadingNumber) {
             const nextWordIndex = i + (isCombined ? 1 : (parsedUnitStr ? 2 : 1));
@@ -405,7 +414,7 @@ export default function CustomerPage() {
 
         if (parsedUnitStr && !isCombined) {
            itemWords.push(words[i + 1]);
-           i++; 
+           i++;
         }
       } else {
         if (unitMap[word] && pendingName.length === 0) {
@@ -449,7 +458,7 @@ export default function CustomerPage() {
   const processVoiceTextToItems = (text: string) => {
     if (!text || text.trim().length === 0) return [];
     const parsedItems = parseVoiceItems(text);
-    
+
     // PHASE 2: NORMALIZATION LAYER
     const normalizedItems = parsedItems.map(item => {
       const cleanName = String(item.name || '').trim().toLowerCase();
@@ -484,7 +493,7 @@ export default function CustomerPage() {
       const searchName = item.name.replace(/\d+/g, '').replace(/\b(kg|g|ml|l|ltr|pcs?|pieces?|pkt|pack|packet|day|meter|m)\b/gi, '').trim();
       const origRes = fuse.search(searchName);
       const transliterated = transliterateHinglishToHindi(searchName);
-      
+
       let combined = [...origRes];
       if (transliterated !== searchName.toLowerCase()) {
         const transRes = fuse.search(transliterated);
@@ -507,7 +516,7 @@ export default function CustomerPage() {
       const rawTextLower = (item.rawText || '').toLowerCase();
       const isPacketRequested = /\b(packet|pack|pkt|packt|पैकेट|पीस|pc|pcs|piece|pieces|box|bottles?|can)\b/i.test(rawTextLower);
       const isKhulaRequested = /\b(khula|loose|khulla|खुला)\b/i.test(rawTextLower);
-      
+
       let requestedWeightGrams: number | null = null;
       if (item.unit === 'kg' || item.unit === 'l') {
         requestedWeightGrams = item.quantity * 1000;
@@ -519,7 +528,7 @@ export default function CustomerPage() {
       let scoredResults = combined.map((r: any) => {
         let score = r.score ?? 1;
         const cand = r.item;
-        
+
         const isQueryHindi = /[\u0900-\u097F]/.test(searchName);
         const querySyllables = countSyllables(isQueryHindi ? searchName : transliterated);
         const matchSyllables = getClosestWordSyllableCount(searchName, cand, isQueryHindi);
@@ -527,7 +536,7 @@ export default function CustomerPage() {
           const syllablePenalty = Math.abs(querySyllables - matchSyllables) / Math.max(querySyllables, matchSyllables);
           score += syllablePenalty * 0.8;
         }
-        
+
         const nameLower = (cand.name || '').toLowerCase();
         const localLower = (cand.localName || '').toLowerCase();
         const isCandLoose = (
@@ -613,7 +622,7 @@ export default function CustomerPage() {
             const hitCandidates = Array.from(productHits.values()).map(h => {
               let score = h.bestScore;
               const cand = h.item;
-              
+
               const isQueryHindi = /[\u0900-\u097F]/.test(searchName);
               const querySyllables = countSyllables(isQueryHindi ? searchName : transliterated);
               const matchSyllables = getClosestWordSyllableCount(searchName, cand, isQueryHindi);
@@ -621,7 +630,7 @@ export default function CustomerPage() {
                 const syllablePenalty = Math.abs(querySyllables - matchSyllables) / Math.max(querySyllables, matchSyllables);
                 score += syllablePenalty * 0.8;
               }
-              
+
               const nameLower = (cand.name || '').toLowerCase();
               const localLower = (cand.localName || '').toLowerCase();
               const isCandLoose = (
@@ -966,7 +975,7 @@ export default function CustomerPage() {
 
     const initMic = () => {
         if (!isListeningRef.current) return;
-        
+
         const recognition = new SpeechRecognition();
         recognition.lang = "hi-IN";
         recognition.continuous = true;
@@ -980,11 +989,11 @@ export default function CustomerPage() {
                 if (!text) continue;
                 merged = mergeOverlappingStrings(merged, text);
             }
-            
+
             currentBreathRef.current = merged;
             const fullText = mergeOverlappingStrings(globalTranscriptRef.current, merged);
             setFinalTranscript(fullText);
-            
+
             if (fullText.length > 1) {
                 const newParsedItems = processVoiceTextToItems(fullText);
                 if (newParsedItems.length > 0) {
@@ -1077,9 +1086,9 @@ export default function CustomerPage() {
                             suggestions: getSuggestions(finalItem)
                         };
                     });
-                    
+
                     const allItems = [...baseReviewItemsRef.current, ...enrichedItems];
-                    
+
                     // Only keep suggestions for the most recently spoken item
                     const finalItems = allItems.map((item, idx) => {
                         if (idx === allItems.length - 1) return item;
@@ -1105,7 +1114,7 @@ export default function CustomerPage() {
             if (isListeningRef.current) {
                 globalTranscriptRef.current = mergeOverlappingStrings(globalTranscriptRef.current, currentBreathRef.current);
                 currentBreathRef.current = "";
-                
+
                 // Optimized silent audio suppression for Android Chrome
                 const playSilentAndRestart = async () => {
                     try {
@@ -1115,7 +1124,7 @@ export default function CustomerPage() {
                         if (!audioCtxRef.current) {
                             audioCtxRef.current = new AudioContext();
                         }
-                        
+
                         const ctx = audioCtxRef.current;
                         if (ctx.state === 'suspended') {
                             await ctx.resume();
@@ -1177,7 +1186,7 @@ export default function CustomerPage() {
 
   // Cart state
   const [cart, setCart] = useState<any[]>([]);
-  const [customerInfo, setCustomerInfo] = useState({ name: '', phone: '', paymentMethod: 'CASH', status: 'PAID' });
+  const [customerInfo, setCustomerInfo] = useState({ name: '', phone: '', paymentMethod: 'CASH', status: 'UNPAID' });
   const [savingBill, setSavingBill] = useState(false);
 
   // Manual Mode state
@@ -1264,18 +1273,9 @@ export default function CustomerPage() {
   }, [modeIndex]);
 
   useEffect(() => {
-    const cached = shopCache.get();
-    if (cached && !cached.error) {
-      setShop(cached);
-      if (cached?.id) {
-        fetchCatalog(cached.id);
-        fetchBills(cached.id);
-      }
-      return;
-    }
-    fetch('/api/shop').then(r => r.json()).then(data => {
+    merchantFetch('/api/shop').then(r => r.json()).then(data => {
       if (data && !data.error) {
-        shopCache.set(data);
+
         setShop(data);
         if (data?.id) {
           fetchCatalog(data.id);
@@ -1288,13 +1288,11 @@ export default function CustomerPage() {
   }, []);
 
   const fetchCatalog = async (shopId: string) => {
-    const cached = catalogCache.get(shopId);
-    if (cached) { setCatalog(cached); }
     // Always refresh from server in background to pick up product edits (unit changes, price changes, etc.)
-    const res = await fetch(`/api/products?shopId=${shopId}`);
+    const res = await merchantFetch(`/api/products?shopId=${shopId}`);
     if (res.ok) {
       const data = await res.json();
-      catalogCache.set(shopId, data);
+
       setCatalog(data);
     }
   };
@@ -1302,13 +1300,13 @@ export default function CustomerPage() {
   const fetchBills = async (shopId: string) => {
     try {
       setLoadingBills(true);
-      const res = await fetch(`/api/bills?shopId=${shopId}`);
+      const res = await merchantFetch(`/api/bills?shopId=${shopId}`);
       if (res.ok) {
         const allBills = await res.json();
         const pending = allBills.filter((b: any) => b.orderStatus === 'PENDING');
         const completed = allBills.filter((b: any) => b.orderStatus === 'COMPLETED');
         const unpaid = allBills.filter((b: any) => b.status === 'UNPAID');
-        
+
         setPendingBills(pending.slice(0, 5));
         setAllPendingBills(pending);
         setCompletedBills(completed.slice(0, 3));
@@ -1381,7 +1379,7 @@ export default function CustomerPage() {
   const calculateItemTotal = (item: any) => {
     const isTentHouse = shop?.businessType?.name === 'Tent House';
     const price = Number(item.price) || 0;
-    
+
     if (isTentHouse) {
       return item.quantity * price;
     }
@@ -1429,28 +1427,6 @@ export default function CustomerPage() {
     if (savingBill) return;
     setSavingBill(true);
 
-    // Generate WhatsApp message if customer phone is available
-    if (infoToUse.phone) {
-      // Calculate total amount
-      const totalAmount = cart.reduce((acc, item) => acc + calculateItemTotal(item), 0);
-      
-      // Prepare cart items with calculated totals for message
-      const cartItemsForMessage = cart.map(item => ({
-        ...item,
-        itemTotal: calculateItemTotal(item)
-      }));
-      
-      // Generate the WhatsApp message
-      const whatsappMessage = generateWhatsAppMessage(
-        shop.name || 'Kirana Store',
-        cartItemsForMessage,
-        totalAmount
-      );
-      
-      // Open WhatsApp chat with pre-filled message (as fast as possible)
-      openWhatsAppChat(infoToUse.phone, whatsappMessage);
-    }
-
     const payload = {
       shopId: shop.id,
       items: cart,
@@ -1459,28 +1435,29 @@ export default function CustomerPage() {
       customerPhone: infoToUse.phone.trim() || null,
     };
 
-    // Keep the entered customer details until the bill has been saved.
-    return fetch('/api/bills', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    }).then(res => {
-      if (res.ok) {
-        setCart([]);
-        setCustomerInfo({ name: '', phone: '', paymentMethod: 'CASH', status: 'PAID' });
-        setMode('PENDING');
-        // Refresh bills to show the new one in the pending tab
-        fetchBills(shop.id);
-        return true;
-      } else {
-        alert('Failed to save bill on server.');
-        return false;
-      }
-    }).catch(err => {
-      console.error("Failed to save bill", err);
-      alert('Network error while saving bill.');
+    try {
+      const result = await saveOrderThenMessage({
+        draft: cart, payload, shopName: shop.name || 'Kirana Store', phone: infoToUse.phone,
+        save: key => merchantFetch('/api/bills', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+          body: JSON.stringify(payload),
+        }),
+        notify: openWhatsAppChat,
+      });
+      setCart([]);
+      setCustomerInfo({ name: '', phone: '', paymentMethod: 'CASH', status: 'UNPAID' });
+      setMode('PENDING');
+      if (result.notificationFailed) alert('Order saved. WhatsApp could not open. The shop has your order.');
+      void Promise.resolve().then(() => fetchBills(shop.id)).catch(() => {});
+      return true;
+    } catch (error) {
+      console.error('Failed to save bill', error);
+      alert('Could not confirm the order. Your cart is kept. Retry to check the same order.');
       return false;
-    }).finally(() => setSavingBill(false));
+    } finally {
+      setSavingBill(false);
+    }
   };
 
   // AI & OCR Common Logic
@@ -1528,7 +1505,7 @@ export default function CustomerPage() {
       const base64 = await compressImage(file);
       const endpoint = mode === 'OCR' ? '/api/vision/ocr' : '/api/vision/analyze';
 
-      const res = await fetch(endpoint, {
+      const res = await merchantFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageBase64: base64, shopId: shop.id })
@@ -1571,7 +1548,7 @@ export default function CustomerPage() {
     setPreviewUrl(null);
     setReviewItems([]);
     setShowCartSheet(true); // show cart bottom sheet after adding items
-    
+
     if (isListeningRef.current) {
       stopVoiceInput();
     }
@@ -2418,7 +2395,7 @@ export default function CustomerPage() {
           expanded={showCartSheet}
           onExpand={() => setShowCartSheet(true)}
           onCollapse={() => setShowCartSheet(false)}
-          onClearCart={() => { setCart([]); setCustomerInfo({ name: '', phone: '', paymentMethod: 'CASH', status: 'PAID' }); setShowCartSheet(false); }}
+          onClearCart={() => { setCart([]); setCustomerInfo({ name: '', phone: '', paymentMethod: 'CASH', status: 'UNPAID' }); setShowCartSheet(false); }}
         />
       )}
 
@@ -2810,8 +2787,7 @@ function CartBottomSheet({ cart, totalAmount, customerInfo, setCustomerInfo, sav
                   />
                 </div>
                 <div className="flex gap-2">
-                  <button onClick={() => setCustomerInfo({ ...customerInfo, status: 'PAID' })} className={`flex-1 py-2 rounded-xl text-xs font-bold transition ${customerInfo.status === 'PAID' ? 'bg-emerald-100 text-emerald-700 border border-emerald-300' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>✓ Paid</button>
-                  <button onClick={() => setCustomerInfo({ ...customerInfo, status: 'UNPAID' })} className={`flex-1 py-2 rounded-xl text-xs font-bold transition ${customerInfo.status === 'UNPAID' ? 'bg-rose-100 text-rose-700 border border-rose-300' : 'bg-slate-100 text-slate-500 border border-slate-200'}`}>Unpaid</button>
+                  <span className="text-xs text-slate-500">Orders are unpaid until confirmed by the shop.</span>
                 </div>
                 <button
                   disabled={savingBill}

@@ -1,7 +1,7 @@
 import type { Metadata, Viewport } from "next";
-import { Inter } from "next/font/google";
 import "./globals.css";
 import { HindiProvider } from "@/lib/hindi-context";
+import MerchantAuth from '@/components/MerchantAuth';
 import ServiceWorkerRegister from "@/components/ServiceWorkerRegister";
 
 /**
@@ -19,7 +19,6 @@ import ServiceWorkerRegister from "@/components/ServiceWorkerRegister";
  *   via their own layout for backward compatibility.
  */
 
-const inter = Inter({ subsets: ["latin"] });
 
 export const metadata: Metadata = {
   title: "Retlex AI",
@@ -45,10 +44,10 @@ export default function RootLayout({
 }>) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`${inter.className} bg-neutral-50 text-neutral-900 flex h-screen overflow-hidden`}>
+      <body className="bg-neutral-50 text-neutral-900 flex h-screen overflow-hidden">
         <HindiProvider>
           <ServiceWorkerRegister />
-          {children}
+          <MerchantAuth>{children}</MerchantAuth>
         </HindiProvider>
       </body>
     </html>

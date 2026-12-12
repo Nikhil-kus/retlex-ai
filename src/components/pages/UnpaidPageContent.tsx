@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 /**
  * UnpaidPageContent — extracted from src/app/unpaid/page.tsx
@@ -21,7 +22,7 @@ export default function UnpaidPageContent({ shop, shopId }: Props) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch(`/api/bills?shopId=${shopId}`)
+    merchantFetch(`/api/bills?shopId=${shopId}`)
       .then(r => r.json())
       .then(data => {
         if (Array.isArray(data)) setBills(data.filter((b: Bill) => b.status === 'UNPAID'));
@@ -31,7 +32,7 @@ export default function UnpaidPageContent({ shop, shopId }: Props) {
 
   const markAsPaid = async (id: string) => {
     if (!confirm('Mark this bill as paid?')) return;
-    await fetch(`/api/bills/${id}`, {
+    await merchantFetch(`/api/bills/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'PAID' }),

@@ -1,9 +1,13 @@
+import { authorize } from '@/lib/shop-authorization';
 import { NextResponse } from 'next/server';
-import { collection, getDocs, updateDoc, doc, query, where } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+
+import { serverDb } from '@/lib/server-db';
 
 export async function GET(request: Request) {
   try {
+    const access = await authorize(request, new URL(request.url).searchParams.get('shopId'));
+    if (access instanceof Response) return access;
+    const db = await serverDb();
     const { searchParams } = new URL(request.url);
     const shopId = searchParams.get('shopId');
 
@@ -16,8 +20,8 @@ export async function GET(request: Request) {
     }
 
     // Scoped to this shop only
-    const q = query(collection(db, "products"), where("shopId", "==", shopId));
-    const querySnapshot = await getDocs(q);
+    const q = db.collection("products").where("shopId", "==", shopId);
+    const querySnapshot = await q.get();
     const updates = [];
 
     for (const document of querySnapshot.docs) {
@@ -36,7 +40,7 @@ export async function GET(request: Request) {
       const encodedName = encodeURIComponent(searchQuery);
       const newImageUrl = `https://tse1.mm.bing.net/th?q=${encodedName}`;
       
-      updates.push(updateDoc(doc(db, "products", document.id), {
+      updates.push(db.collection("products").doc(document.id).update({
         imageUrl: newImageUrl
       }));
     }

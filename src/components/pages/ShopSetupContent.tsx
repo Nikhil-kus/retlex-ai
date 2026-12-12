@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 /**
  * ShopSetupContent
@@ -13,17 +14,24 @@
  * ─────────────────────────────────────────────────────────────────────────────
  */
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useId, useRef, useTransition, type KeyboardEvent } from 'react';
+import dynamic from 'next/dynamic';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import {
   Store, Save, Plus, ChevronDown, Check,
   Users, ShoppingBag, Package, Loader2, X, Printer, ExternalLink,
-  Camera, Trash2,
+  Camera, Trash2, ShoppingCart, Tent, Lightbulb, ArrowRight,
 } from 'lucide-react';
-import QRCodeDisplay from '@/components/QRCodeDisplay';
 import type { Shop } from '@/types';
-import ShopTypePicker from '@/components/ShopTypePicker';
-import { getShopType, shopEntryPath, type ShopType } from '@/lib/shop-types';
+import { getShopType, shopEntryPath, SHOP_TYPES, type ShopType } from '@/lib/shop-types';
+import styles from './ShopSetupContent.module.css';
+
+const QRCodeDisplay = dynamic(() => import('@/components/QRCodeDisplay'), {
+  loading: () => <p className="text-center text-sm text-slate-600" role="status">Preparing QR code…</p>,
+});
+
+const shopTypeIcons = { kirana: ShoppingCart, tent: Tent, electronics: Lightbulb };
 
 // Remove Firebase Storage imports — logo is stored as base64 in Firestore
 // via POST /api/shops/[shopId]/logo to avoid Storage auth issues.
@@ -66,10 +74,12 @@ type Tab = 'profile' | 'worker-qr' | 'customer-qr';
 
 export default function ShopSetupContent({ shop, shopId, onSaved }: Props) {
   const router = useRouter();
+  const panelId = useId();
   const [activeTab, setActiveTab] = useState<Tab>('profile');
 
   // ── profile form ──────────────────────────────────────────────────────────
   const [saving, setSaving] = useState(false);
+  const [saveFeedback, setSaveFeedback] = useState<{ error: boolean; text: string } | null>(null);
   const [formData, setFormData] = useState({
     name: shop.name || '',
     mobile: shop.mobile || '',
@@ -78,9 +88,18 @@ export default function ShopSetupContent({ shop, shopId, onSaved }: Props) {
   });
 
   // keep form in sync if parent refreshes shop
+  const name = shop.name || '';
+  const mobile = shop.mobile || '';
+  const address = shop.address || '';
+  const shopType = getShopType(shop);
   useEffect(() => {
-    setFormData({ name: shop.name || '', mobile: shop.mobile || '', address: shop.address || '', shopType: getShopType(shop) });
-  }, [shop]);
+    setFormData({ name, mobile, address, shopType });
+  }, [name, mobile, address, shopType]);
+
+  const editProfile = (values: Partial<typeof formData>) => {
+    setFormData(current => ({ ...current, ...values }));
+    setSaveFeedback(null);
+  };
 
   // ── logo upload ────────────────────────────────────────────────────────────
   const logoInputRef = useRef<HTMLInputElement>(null);
@@ -94,7 +113,7 @@ export default function ShopSetupContent({ shop, shopId, onSaved }: Props) {
   }, [shop.logoUrl]);
 
   const handleLogoSelect = async (file: File | null) => {
-    if (!file) return;
+    if (!file || uploadingLogo || saving) return;
     if (!file.type.startsWith('image/')) {
       setLogoError('Please select an image file.');
       return;
@@ -115,7 +134,7 @@ export default function ShopSetupContent({ shop, shopId, onSaved }: Props) {
       setLogoPreview(compressed);
 
       // Send to server — stored as base64 in Firestore, no Storage auth needed
-      const res = await fetch(`/api/shops/${shopId}/logo`, {
+      const res = await merchantFetch(`/api/shops/${shopId}/logo`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageBase64: compressed }),
@@ -127,31 +146,29 @@ export default function ShopSetupContent({ shop, shopId, onSaved }: Props) {
       }
 
       await onSaved?.();
-    } catch (err: any) {
-      setLogoError(err.message || 'Upload failed');
+    } catch (error) {
+      setLogoError(error instanceof Error ? error.message : 'Upload failed');
       setLogoPreview(shop.logoUrl || null);
     } finally {
       setUploadingLogo(false);
-      // Reset file input so the same file can be re-selected if needed
-      if (logoInputRef.current) logoInputRef.current.value = '';
     }
   };
 
   const handleRemoveLogo = async () => {
-    if (!confirm('Remove the shop logo?')) return;
+    if (uploadingLogo || saving || !confirm('Remove the shop logo?')) return;
     setUploadingLogo(true);
     setLogoError(null);
 
     try {
-      const res = await fetch(`/api/shops/${shopId}/logo`, { method: 'DELETE' });
+      const res = await merchantFetch(`/api/shops/${shopId}/logo`, { method: 'DELETE' });
       if (!res.ok) {
         const err = await res.json().catch(() => ({}));
         throw new Error(err.error || `Server error ${res.status}`);
       }
       setLogoPreview(null);
       await onSaved?.();
-    } catch (err: any) {
-      setLogoError(err.message || 'Failed to remove logo');
+    } catch (error) {
+      setLogoError(error instanceof Error ? error.message : 'Failed to remove logo');
     } finally {
       setUploadingLogo(false);
     }
@@ -159,20 +176,24 @@ export default function ShopSetupContent({ shop, shopId, onSaved }: Props) {
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (saving || uploadingLogo) return;
     setSaving(true);
+    setSaveFeedback(null);
     try {
-      const res = await fetch(`/api/shops/${shopId}`, {
+      const res = await merchantFetch(`/api/shops/${shopId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(formData),
       });
       if (res.ok) {
+        setSaveFeedback({ error: false, text: 'Profile saved.' });
         await onSaved?.();
       } else {
-        alert('Error saving shop ❌');
+        const data = await res.json().catch(() => null);
+        setSaveFeedback({ error: true, text: data?.error || 'Could not save the profile. Try again.' });
       }
     } catch {
-      alert('Error saving shop ❌');
+      setSaveFeedback({ error: true, text: 'Could not save the profile. Try again.' });
     } finally {
       setSaving(false);
     }
@@ -182,48 +203,83 @@ export default function ShopSetupContent({ shop, shopId, onSaved }: Props) {
   const [allShops, setAllShops] = useState<Shop[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [loadingShops, setLoadingShops] = useState(false);
+  const [shopsError, setShopsError] = useState(false);
   const [showCreateForm, setShowCreateForm] = useState(false);
   const [creating, setCreating] = useState(false);
+  const [createError, setCreateError] = useState('');
+  const [switching, startNavigation] = useTransition();
   const [newShop, setNewShop] = useState({ name: '', mobile: '', address: '', shopType: '' as ShopType | '' });
   const pickerRef = useRef<HTMLDivElement>(null);
+  const pickerTriggerRef = useRef<HTMLButtonElement>(null);
+  const createCategoryRef = useRef<HTMLSelectElement>(null);
+  const createTriggerRef = useRef<HTMLButtonElement>(null);
+  const fetchedShopsAt = useRef(0);
+  const fetchingShops = useRef(false);
 
   const loadShops = async () => {
+    if (fetchingShops.current || Date.now() - fetchedShopsAt.current < 30_000) return;
+    fetchingShops.current = true;
     setLoadingShops(true);
+    setShopsError(false);
     try {
-      const res = await fetch('/api/shops');
-      if (res.ok) setAllShops(await res.json());
-    } catch {}
-    setLoadingShops(false);
+      const res = await merchantFetch('/api/shops');
+      if (!res.ok) throw new Error('Shop list request failed');
+      setAllShops(await res.json());
+      fetchedShopsAt.current = Date.now();
+    } catch {
+      setShopsError(true);
+    } finally {
+      fetchingShops.current = false;
+      setLoadingShops(false);
+    }
   };
 
-  const openPicker = () => {
-    setPickerOpen(true);
-    loadShops();
+  const togglePicker = () => {
+    if (!pickerOpen) void loadShops();
+    setPickerOpen(!pickerOpen);
   };
 
-  // close picker on outside click
+  const closePicker = () => {
+    setPickerOpen(false);
+    pickerTriggerRef.current?.focus();
+  };
+
   useEffect(() => {
-    const handler = (e: MouseEvent) => {
+    if (!pickerOpen) return;
+    const handler = (e: PointerEvent) => {
       if (pickerRef.current && !pickerRef.current.contains(e.target as Node)) {
         setPickerOpen(false);
       }
     };
-    if (pickerOpen) document.addEventListener('mousedown', handler);
-    return () => document.removeEventListener('mousedown', handler);
+    const handleKey = (e: globalThis.KeyboardEvent) => {
+      if (e.key === 'Escape') closePicker();
+    };
+    document.addEventListener('pointerdown', handler);
+    document.addEventListener('keydown', handleKey);
+    return () => {
+      document.removeEventListener('pointerdown', handler);
+      document.removeEventListener('keydown', handleKey);
+    };
   }, [pickerOpen]);
 
+  useEffect(() => {
+    if (pickerOpen && showCreateForm) createCategoryRef.current?.focus();
+  }, [pickerOpen, showCreateForm]);
+
   const switchShop = (id: string) => {
-    setPickerOpen(false);
+    closePicker();
+    if (id === shopId) return;
     try { localStorage.setItem('lastShopId', id); } catch {}
-    router.push(`/${id}/shop/setup`);
+    startNavigation(() => router.push(`/${encodeURIComponent(id)}/shop/setup`));
   };
 
   const handleCreateShop = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newShop.name || !newShop.mobile || !newShop.shopType) return;
+    if (creating || !newShop.name.trim() || !newShop.mobile.trim() || !newShop.shopType) return;
     setCreating(true);
+    setCreateError('');
     try {
-      const res = await fetch('/api/shops', {
+      const res = await merchantFetch('/api/shops', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newShop),
@@ -231,13 +287,14 @@ export default function ShopSetupContent({ shop, shopId, onSaved }: Props) {
       if (res.ok) {
         const created: Shop = await res.json();
         try { localStorage.setItem('lastShopId', created.id); } catch {}
-        router.push(shopEntryPath(created));
+        setPickerOpen(false);
+        startNavigation(() => router.push(shopEntryPath(created)));
       } else {
-        const err = await res.json();
-        alert('Failed to create shop: ' + (err.error || 'Unknown error'));
+        const err = await res.json().catch(() => null);
+        setCreateError(err?.error || 'Could not create the shop. Try again.');
       }
     } catch {
-      alert('Network error creating shop');
+      setCreateError('Could not create the shop. Try again.');
     } finally {
       setCreating(false);
     }
@@ -245,410 +302,385 @@ export default function ShopSetupContent({ shop, shopId, onSaved }: Props) {
 
   // ── URLs ──────────────────────────────────────────────────────────────────
   const origin = typeof window !== 'undefined' ? window.location.origin : '';
-  const workerUrl = `${origin}/${shopId}/worker`;
-  const customerUrl = `${origin}/${shopId}/customer`;
+  const workerTab = activeTab === 'worker-qr';
+  const qrUrl = `${origin}/${shopId}/${workerTab ? 'worker' : 'customer'}`;
 
   // ── tabs config ───────────────────────────────────────────────────────────
   const tabs: { id: Tab; label: string; icon: React.ReactNode }[] = [
-    { id: 'profile',     label: 'Shop Profile',  icon: <Store size={16} /> },
-    { id: 'worker-qr',  label: 'Worker QR',     icon: <Users size={16} /> },
-    { id: 'customer-qr',label: 'Customer QR',   icon: <ShoppingBag size={16} /> },
+    { id: 'profile',     label: 'Profile',     icon: <Store size={16} aria-hidden="true" /> },
+    { id: 'worker-qr',  label: 'Worker QR',   icon: <Users size={16} aria-hidden="true" /> },
+    { id: 'customer-qr',label: 'Customer QR', icon: <ShoppingBag size={16} aria-hidden="true" /> },
   ];
 
-  return (
-    <div className="p-4 md:p-8 max-w-3xl mx-auto space-y-6">
+  const handleTabKey = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let target: number;
+    switch (event.key) {
+      case 'ArrowLeft': target = (index + tabs.length - 1) % tabs.length; break;
+      case 'ArrowRight': target = (index + 1) % tabs.length; break;
+      case 'Home': target = 0; break;
+      case 'End': target = tabs.length - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    setActiveTab(tabs[target].id);
+    document.getElementById(`${panelId}-tab-${tabs[target].id}`)?.focus();
+  };
 
-      {/* ── Page header + shop switcher ─────────────────────────────────── */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h1 className="text-2xl md:text-3xl font-bold text-slate-900 flex items-center gap-2">
-            <Store className="text-indigo-600" size={28} />
-            Shop Setup
-          </h1>
-          <p className="text-slate-500 text-sm mt-1">Manage profile, QR codes and switch shops.</p>
+  const shopOptions = [shop, ...allShops.filter(option => option.id !== shopId)];
+
+  return (
+    <div className={styles.page}>
+      <div className={styles.content}>
+
+        {/* ── Page header + shop switcher ─────────────────────────────────── */}
+        <header className={styles.header}>
+          <div>
+            <h1>Shop Setup</h1>
+            <p>Manage your shop profile and access QR codes.</p>
+          </div>
+
+          {/* Shop switcher button */}
+          <div className={styles.picker} ref={pickerRef}>
+            <button
+              type="button"
+              ref={pickerTriggerRef}
+              aria-expanded={pickerOpen}
+              aria-controls={`${panelId}-shops`}
+              onClick={togglePicker}
+              disabled={switching}
+              className={styles.pickerButton}
+            >
+              <span className={styles.iconTile}><Store size={16} aria-hidden="true" /></span>
+              <span className="min-w-0 text-left">
+                <small className="block text-xs text-slate-600">{switching ? 'Switching shop…' : 'Current shop'}</small>
+                <strong className="block truncate text-sm font-semibold">{shop.name}</strong>
+              </span>
+              <ChevronDown size={16} className="text-slate-500" aria-hidden="true" />
+            </button>
+
+            {/* Dropdown */}
+            {pickerOpen && (
+              <div id={`${panelId}-shops`} className={styles.dropdown}>
+                <div className="p-3 border-b border-slate-100 flex items-center justify-between">
+                  <span className="text-sm font-semibold text-slate-800">Your shops</span>
+                  <button type="button" aria-label="Close shop picker" onClick={closePicker} className={styles.closeButton}>
+                    <X size={16} aria-hidden="true" />
+                  </button>
+                </div>
+
+                {/* Shop list */}
+                <div className="max-h-52 overflow-y-auto" hidden={showCreateForm}>
+                  {shopOptions.map(s => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        aria-current={s.id === shopId ? 'true' : undefined}
+                        disabled={creating}
+                        onClick={() => switchShop(s.id)}
+                        className={styles.shopOption}
+                      >
+                        <span className={styles.iconTile}><Store size={15} aria-hidden="true" /></span>
+                        <div className="flex-1 min-w-0">
+                          <p className="text-sm font-semibold text-slate-800 truncate">{s.name}</p>
+                          <p className="text-xs text-slate-600 truncate">{s.mobile}</p>
+                        </div>
+                        {s.id === shopId && <Check size={16} className="text-blue-800 shrink-0" aria-hidden="true" />}
+                      </button>
+                    ))}
+                  {loadingShops && <p className="px-4 py-2 text-sm text-slate-600" role="status">Checking for shops…</p>}
+                  {shopsError && (
+                    <div className="flex flex-wrap items-center gap-2 px-4 py-2 text-sm">
+                      <p role="status" className="text-slate-700">Could not load your other shops.</p>
+                      <button type="button" className="min-h-11 font-semibold text-blue-800 underline" onClick={loadShops}>Try again</button>
+                    </div>
+                  )}
+                </div>
+
+                {/* Create new shop */}
+                <div className="border-t border-slate-100 p-3">
+                  {!showCreateForm ? (
+                    <button
+                      ref={createTriggerRef}
+                      type="button"
+                      onClick={() => setShowCreateForm(true)}
+                      className={`${styles.primaryButton} w-full`}
+                    >
+                      <Plus size={15} />
+                      Create New Shop
+                    </button>
+                  ) : (
+                    <form onSubmit={handleCreateShop} className="space-y-3">
+                      <p className="text-sm font-semibold text-slate-800">New shop details</p>
+                      <label className="block text-xs font-medium text-slate-600">Shop category
+                        <select ref={createCategoryRef} required value={newShop.shopType} onChange={e => setNewShop({ ...newShop, shopType: e.target.value as ShopType })} className="mt-1">
+                          <option value="" disabled>Choose a category</option>
+                          {SHOP_TYPES.map(type => <option key={type.id} value={type.id}>{type.name}</option>)}
+                        </select>
+                      </label>
+                      <input
+                        required
+                        type="text"
+                        aria-label="Shop name"
+                        placeholder="Shop name"
+                        value={newShop.name}
+                        onChange={e => setNewShop({ ...newShop, name: e.target.value })}
+                      />
+                      <input
+                        required
+                        type="tel"
+                        aria-label="Mobile number"
+                        placeholder="Mobile number"
+                        value={newShop.mobile}
+                        onChange={e => setNewShop({ ...newShop, mobile: e.target.value })}
+                      />
+                      <input
+                        type="text"
+                        aria-label="Address (optional)"
+                        placeholder="Address (optional)"
+                        value={newShop.address}
+                        onChange={e => setNewShop({ ...newShop, address: e.target.value })}
+                      />
+                      {createError && <p role="alert" className="text-sm text-rose-700">{createError}</p>}
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          disabled={creating}
+                          onClick={() => {
+                            setShowCreateForm(false);
+                            setCreateError('');
+                            requestAnimationFrame(() => createTriggerRef.current?.focus());
+                          }}
+                          className={`${styles.secondaryButton} flex-1`}
+                        >
+                          Cancel
+                        </button>
+                        <button
+                          type="submit"
+                          disabled={creating}
+                          className={`${styles.primaryButton} flex-1`}
+                        >
+                          {creating ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
+                          {creating ? 'Creating…' : 'Create'}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </div>
+              </div>
+            )}
+          </div>
+        </header>
+
+        {/* ── Tab bar ─────────────────────────────────────────────────────── */}
+        <div className={styles.tabs} role="tablist" aria-label="Shop settings">
+          {tabs.map((t, index) => (
+            <button
+              key={t.id}
+              id={`${panelId}-tab-${t.id}`}
+              type="button"
+              role="tab"
+              aria-selected={activeTab === t.id}
+              aria-controls={`${panelId}-${t.id}`}
+              tabIndex={activeTab === t.id ? 0 : -1}
+              onClick={() => setActiveTab(t.id)}
+              onKeyDown={event => handleTabKey(event, index)}
+            >
+              {t.icon}
+              <span>{t.label}</span>
+            </button>
+          ))}
         </div>
 
-        {/* Shop switcher button */}
-        <div className="relative" ref={pickerRef}>
-          <button
-            onClick={openPicker}
-            className="flex items-center gap-2 px-4 py-2.5 bg-white border border-slate-200 rounded-xl shadow-sm hover:border-indigo-300 transition text-sm font-medium text-slate-700"
-          >
-            <Store size={16} className="text-indigo-500" />
-            <span className="max-w-[140px] truncate">{shop.name}</span>
-            <ChevronDown size={14} className={`text-slate-400 transition-transform ${pickerOpen ? 'rotate-180' : ''}`} />
-          </button>
+        <section id={`${panelId}-${activeTab}`} role="tabpanel" aria-labelledby={`${panelId}-tab-${activeTab}`} tabIndex={0}>
 
-          {/* Dropdown */}
-          {pickerOpen && (
-            <div className="absolute right-0 top-full mt-2 w-72 bg-white border border-slate-200 rounded-2xl shadow-xl z-50 overflow-hidden">
-              <div className="p-3 border-b border-slate-100 flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Your Shops</span>
-                <button onClick={() => setPickerOpen(false)} className="text-slate-400 hover:text-slate-600">
-                  <X size={14} />
-                </button>
+          {/* ── Tab: Profile ────────────────────────────────────────────────── */}
+          {activeTab === 'profile' && (
+            <div className={styles.surface}>
+              <div className={styles.sectionHeading}>
+                <h2>Shop profile</h2>
+                <p>Update the details your shop uses for billing.</p>
               </div>
 
-              {/* Shop list */}
-              <div className="max-h-52 overflow-y-auto">
-                {loadingShops ? (
-                  <div className="p-4 text-center text-slate-400 text-sm flex items-center justify-center gap-2">
-                    <Loader2 size={14} className="animate-spin" /> Loading…
+              <form onSubmit={handleSave}>
+                <fieldset disabled={saving} className={styles.fields}>
+                  <label>
+                    <span>Shop name <span className="text-blue-800">*</span></span>
+                    <input
+                      required type="text"
+                      autoComplete="organization"
+                      value={formData.name}
+                      onChange={e => editProfile({ name: e.target.value })}
+                      placeholder="e.g. Sharma Kirana Store"
+                    />
+                  </label>
+                  <label>
+                    <span>Mobile number <span className="text-blue-800">*</span></span>
+                    <input
+                      required type="tel"
+                      autoComplete="tel"
+                      value={formData.mobile}
+                      onChange={e => editProfile({ mobile: e.target.value })}
+                      placeholder="e.g. 9876543210"
+                    />
+                  </label>
+                  <label className="sm:col-span-2">
+                    <span>Address <small className="font-normal text-slate-600">(optional)</small></span>
+                    <textarea
+                      rows={2}
+                      autoComplete="street-address"
+                      value={formData.address}
+                      onChange={e => editProfile({ address: e.target.value })}
+                      placeholder="Full shop address…"
+                    />
+                  </label>
+                </fieldset>
+
+                <div className={styles.section}>
+                  <fieldset disabled={saving} aria-describedby={`${panelId}-category-hint`}>
+                    <legend className={styles.sectionTitle}>Shop category</legend>
+                    <p id={`${panelId}-category-hint`} className={styles.hint}>Your category determines catalog suggestions. Universal items are available to every shop.</p>
+                    <div className={styles.categoryOptions}>
+                      {SHOP_TYPES.map(type => {
+                        const Icon = shopTypeIcons[type.id];
+                        return (
+                          <label key={type.id} className={styles.category}>
+                            <span className={styles.iconTile}><Icon size={18} aria-hidden="true" /></span>
+                            <span>
+                              <strong>{type.name} <small lang="hi">{type.localName}</small></strong>
+                              <span className={styles.hint}>{type.description}</span>
+                            </span>
+                            <input
+                              type="radio"
+                              name="shopType"
+                              value={type.id}
+                              required
+                              checked={formData.shopType === type.id}
+                              onChange={() => editProfile({ shopType: type.id })}
+                            />
+                          </label>
+                        );
+                      })}
+                    </div>
+                  </fieldset>
+                </div>
+
+                {/* ── Shop Logo ─────────────────────────────────────────────── */}
+                <section className={styles.section} aria-labelledby={`${panelId}-logo`}>
+                  <div className={styles.sectionHeading}>
+                    <h3 id={`${panelId}-logo`}>Shop logo</h3>
+                    <p>Shown in your shop menu. Image files up to 5 MB.</p>
                   </div>
-                ) : allShops.length === 0 ? (
-                  <div className="p-4 text-center text-slate-400 text-sm">No shops found</div>
-                ) : (
-                  allShops.map(s => (
-                    <button
-                      key={s.id}
-                      onClick={() => switchShop(s.id)}
-                      className={`w-full flex items-center gap-3 px-4 py-3 text-left hover:bg-slate-50 transition ${s.id === shopId ? 'bg-indigo-50' : ''}`}
-                    >
-                      <div className={`w-8 h-8 rounded-lg flex items-center justify-center flex-shrink-0 ${s.id === shopId ? 'bg-indigo-600' : 'bg-slate-100'}`}>
-                        <Store size={14} className={s.id === shopId ? 'text-white' : 'text-slate-500'} />
-                      </div>
-                      <div className="flex-1 min-w-0">
-                        <p className="text-sm font-semibold text-slate-800 truncate">{s.name}</p>
-                        <p className="text-xs text-slate-400 truncate">{s.mobile}</p>
-                      </div>
-                      {s.id === shopId && <Check size={14} className="text-indigo-600 flex-shrink-0" />}
-                    </button>
-                  ))
-                )}
-              </div>
 
-              {/* Create new shop */}
-              <div className="border-t border-slate-100 p-3">
-                {!showCreateForm ? (
-                  <button
-                    onClick={() => setShowCreateForm(true)}
-                    className="w-full flex items-center gap-2 px-3 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 transition"
-                  >
-                    <Plus size={15} />
-                    Create New Shop
-                  </button>
-                ) : (
-                  <form onSubmit={handleCreateShop} className="space-y-2">
-                    <p className="text-xs font-semibold text-slate-600 mb-2">New Shop Details</p>
-                    <label className="block text-xs font-medium text-slate-600">Shop category
-                      <select required value={newShop.shopType} onChange={e => setNewShop({ ...newShop, shopType: e.target.value as ShopType })} className="mt-1 w-full border border-slate-200 rounded-lg px-3 py-2 text-sm">
-                        <option value="" disabled>Choose a category</option><option value="kirana">Kirana</option><option value="tent">Tent House</option><option value="electronics">Electronics</option>
-                      </select>
-                    </label>
-                    <input
-                      required
-                      type="text"
-                      placeholder="Shop name *"
-                      value={newShop.name}
-                      onChange={e => setNewShop({ ...newShop, name: e.target.value })}
-                      className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                    />
-                    <input
-                      required
-                      type="tel"
-                      placeholder="Mobile number *"
-                      value={newShop.mobile}
-                      onChange={e => setNewShop({ ...newShop, mobile: e.target.value })}
-                      className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                    />
-                    <input
-                      type="text"
-                      placeholder="Address (optional)"
-                      value={newShop.address}
-                      onChange={e => setNewShop({ ...newShop, address: e.target.value })}
-                      className="w-full border border-slate-200 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-indigo-400"
-                    />
-                    <div className="flex gap-2">
+                  <div className="flex items-center gap-3.5">
+                    <div className={styles.logo}>
+                      {logoPreview ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={logoPreview} alt="Shop logo" className="w-full h-full object-cover" />
+                      ) : (
+                        <Store size={24} className="text-slate-500" aria-hidden="true" />
+                      )}
+                    </div>
+
+                    {/* Actions */}
+                    <div className="flex flex-wrap gap-2">
                       <button
                         type="button"
-                        onClick={() => setShowCreateForm(false)}
-                        className="flex-1 py-2 rounded-lg border border-slate-200 text-slate-600 text-sm hover:bg-slate-50 transition"
+                        onClick={() => logoInputRef.current?.click()}
+                        disabled={uploadingLogo || saving}
+                        className={styles.secondaryButton}
                       >
-                        Cancel
+                        {uploadingLogo ? <Loader2 size={15} className={styles.spinner} aria-hidden="true" /> : <Camera size={15} aria-hidden="true" />}
+                        {uploadingLogo ? 'Updating…' : logoPreview ? 'Change logo' : 'Upload logo'}
                       </button>
-                      <button
-                        type="submit"
-                        disabled={creating}
-                        className="flex-1 py-2 rounded-lg bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 disabled:opacity-50 transition flex items-center justify-center gap-1"
-                      >
-                        {creating ? <Loader2 size={13} className="animate-spin" /> : <Plus size={13} />}
-                        {creating ? 'Creating…' : 'Create'}
-                      </button>
+                      {logoPreview && (
+                        <button
+                          type="button"
+                          onClick={handleRemoveLogo}
+                          disabled={uploadingLogo || saving}
+                          className={`${styles.secondaryButton} ${styles.removeButton}`}
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                          Remove logo
+                        </button>
+                      )}
                     </div>
-                  </form>
-                )}
-              </div>
+                  </div>
+
+                  {/* Hidden file input */}
+                  <input
+                    ref={logoInputRef}
+                    type="file"
+                    accept="image/*"
+                    className="hidden"
+                    onChange={e => {
+                      const file = e.currentTarget.files?.[0] ?? null;
+                      e.currentTarget.value = '';
+                      void handleLogoSelect(file);
+                    }}
+                  />
+
+                  <p className={`${styles.feedback} text-rose-700`} role="status">{logoError}</p>
+                </section>
+
+                <div className={styles.formFooter}>
+                  <p className={`${styles.feedback} ${saveFeedback?.error ? 'text-rose-700' : 'text-blue-800'}`} role="status">{saveFeedback?.text}</p>
+                  <button disabled={saving || uploadingLogo} type="submit" className={styles.primaryButton}>
+                    {saving ? <Loader2 size={17} className={styles.spinner} aria-hidden="true" /> : <Save size={17} aria-hidden="true" />}
+                    {saving ? 'Saving…' : 'Save profile'}
+                  </button>
+                </div>
+              </form>
+
+              {/* Quick links */}
+              <Link
+                href={`/${shopId}/shop/catalog-setup`}
+                className={styles.catalogLink}
+              >
+                <span className={styles.iconTile}><Package size={18} aria-hidden="true" /></span>
+                <span><strong>Product catalog</strong><small>Browse products and universal items</small></span>
+                <ArrowRight size={17} className="ml-auto shrink-0 text-slate-500" aria-hidden="true" />
+              </Link>
             </div>
           )}
-        </div>
-      </div>
 
-      {/* ── Tab bar ─────────────────────────────────────────────────────── */}
-      <div className="flex gap-1 bg-slate-100 p-1 rounded-xl">
-        {tabs.map(t => (
-          <button
-            key={t.id}
-            onClick={() => setActiveTab(t.id)}
-            className={`flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-lg text-sm font-semibold transition ${
-              activeTab === t.id
-                ? 'bg-white text-indigo-700 shadow-sm'
-                : 'text-slate-500 hover:text-slate-700'
-            }`}
-          >
-            {t.icon}
-            <span className="hidden sm:inline">{t.label}</span>
-          </button>
-        ))}
-      </div>
-
-      {/* ── Tab: Profile ────────────────────────────────────────────────── */}
-      {activeTab === 'profile' && (
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-6 space-y-5">
-          <h2 className="font-bold text-slate-800 text-lg">Shop Profile</h2>
-
-          <form onSubmit={handleSave} className="space-y-4">
-            <ShopTypePicker value={formData.shopType} onChange={shopType => setFormData({ ...formData, shopType })} disabled={saving} />
-            <p className="text-xs text-slate-500">Your category controls suggested products. Existing products and bills stay in your shop.</p>
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Shop Name *</label>
-              <input
-                required type="text"
-                className="w-full border border-slate-300 rounded-xl px-4 py-2.5 focus:ring-2 focus:ring-indigo-500 focus:outline-none text-sm"
-                value={formData.name}
-                onChange={e => setFormData({ ...formData, name: e.target.value })}
-                placeholder="e.g. Sharma Kirana Store"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Mobile Number *</label>
-              <input
-                required type="tel"
-                className="w-full border border-slate-300 rounded-xl px-4 py-2.5 focus:ring-2 focus:ring-indigo-500 focus:outline-none text-sm"
-                value={formData.mobile}
-                onChange={e => setFormData({ ...formData, mobile: e.target.value })}
-                placeholder="e.g. 9876543210"
-              />
-            </div>
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-1">Address</label>
-              <textarea
-                rows={3}
-                className="w-full border border-slate-300 rounded-xl px-4 py-2.5 focus:ring-2 focus:ring-indigo-500 focus:outline-none text-sm resize-none"
-                value={formData.address}
-                onChange={e => setFormData({ ...formData, address: e.target.value })}
-                placeholder="Full shop address…"
-              />
-            </div>
-
-            {/* ── Shop Logo ─────────────────────────────────────────────── */}
-            <div>
-              <label className="block text-sm font-medium text-slate-700 mb-2">
-                Shop Logo
-                <span className="ml-1.5 text-xs font-normal text-slate-400">(shown in the menu icon)</span>
-              </label>
-
-              <div className="flex items-center gap-4">
-                {/* Preview circle */}
-                <div className="relative w-16 h-16 rounded-xl overflow-hidden border-2 border-slate-200 bg-slate-50 flex-shrink-0 flex items-center justify-center">
-                  {uploadingLogo ? (
-                    <Loader2 size={20} className="text-indigo-400 animate-spin" />
-                  ) : logoPreview ? (
-                    // eslint-disable-next-line @next/next/no-img-element
-                    <img src={logoPreview} alt="Shop logo" className="w-full h-full object-cover" />
-                  ) : (
-                    <Store size={24} className="text-slate-300" />
-                  )}
-                </div>
-
-                {/* Actions */}
-                <div className="flex flex-col gap-2 flex-1">
-                  <button
-                    type="button"
-                    onClick={() => logoInputRef.current?.click()}
-                    disabled={uploadingLogo}
-                    className="flex items-center gap-2 px-4 py-2 rounded-xl border border-slate-300 bg-white text-slate-700 text-sm font-medium hover:border-indigo-400 hover:text-indigo-600 transition disabled:opacity-50"
-                  >
-                    <Camera size={15} />
-                    {logoPreview ? 'Change Logo' : 'Upload Logo'}
-                  </button>
-                  {logoPreview && (
-                    <button
-                      type="button"
-                      onClick={handleRemoveLogo}
-                      disabled={uploadingLogo}
-                      className="flex items-center gap-2 px-4 py-2 rounded-xl border border-rose-200 bg-white text-rose-500 text-sm font-medium hover:bg-rose-50 transition disabled:opacity-50"
-                    >
-                      <Trash2 size={15} />
-                      Remove Logo
-                    </button>
-                  )}
-                </div>
-              </div>
-
-              {/* Hidden file input */}
-              <input
-                ref={logoInputRef}
-                type="file"
-                accept="image/*"
-                className="hidden"
-                onChange={e => handleLogoSelect(e.target.files?.[0] ?? null)}
-              />
-
-              {logoError && (
-                <p className="mt-2 text-xs text-rose-500">{logoError}</p>
-              )}
-              <p className="mt-1.5 text-xs text-slate-400">
-                JPG, PNG or WEBP · max 2 MB · recommended 200×200 px
-              </p>
-            </div>
-
-            <button
-              disabled={saving} type="submit"
-              className="w-full bg-indigo-600 text-white font-semibold py-3 rounded-xl hover:bg-indigo-700 transition flex items-center justify-center gap-2 disabled:opacity-50"
-            >
-              {saving ? <Loader2 size={18} className="animate-spin" /> : <Save size={18} />}
-              {saving ? 'Saving…' : 'Save Profile'}
-            </button>
-          </form>
-
-          {/* Quick links */}
-          <div className="pt-4 border-t border-slate-100 space-y-2">
-            <p className="text-xs font-semibold text-slate-500 uppercase tracking-wide">Quick Links</p>
-            <a
-              href={`/${shopId}/shop/catalog-setup`}
-              className="flex items-center gap-3 p-3 rounded-xl bg-indigo-50 hover:bg-indigo-100 transition text-sm font-semibold text-indigo-700 border border-indigo-100"
-            >
-              <Package size={16} className="text-indigo-500" />
-              Browse Shop Catalog & Universal Items
-              <span className="ml-auto text-indigo-400 text-xs">→</span>
-            </a>
-          </div>
-        </div>
-      )}
-
-      {/* ── Tab: Worker QR ──────────────────────────────────────────────── */}
-      {activeTab === 'worker-qr' && (
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-6 space-y-5">
-          <div>
-            <h2 className="font-bold text-slate-800 text-lg flex items-center gap-2">
-              <Users size={20} className="text-amber-500" />
-              Worker QR Code
-            </h2>
-            <p className="text-slate-500 text-sm mt-1">
-              Give this QR to your shop workers. Scanning it opens the order queue directly — no login needed.
-              Workers can install it as a PWA (Add to Home Screen) for quick access.
-            </p>
-          </div>
-
-          {/* How it works */}
-          <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-2">
-            <p className="text-xs font-bold text-amber-800 uppercase tracking-wide">How it works</p>
-            <ul className="text-xs text-amber-700 space-y-1 list-disc list-inside">
-              <li>Worker scans QR → opens the order queue page</li>
-              <li>Worker taps "Add to Home Screen" → installed as PWA app</li>
-              <li>Auto-refreshes every 2 seconds — always shows live orders</li>
-              <li>Worker marks orders as packed → status updates instantly</li>
-            </ul>
-          </div>
-
-          <QRCodeDisplay
-            url={workerUrl}
-            label="Worker Order Queue"
-            sublabel={shop.name}
-            headerBg="bg-amber-500"
-            headerText="text-white"
-            size={220}
-          />
-
-          <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
-            <p className="text-xs text-slate-500 font-medium mb-1">Direct URL</p>
-            <a
-              href={workerUrl}
-              target="_blank"
-              rel="noreferrer"
-              className="text-indigo-600 text-xs break-all hover:underline"
-            >
-              {workerUrl}
-            </a>
-          </div>
-        </div>
-      )}
-
-      {/* ── Tab: Customer QR ────────────────────────────────────────────── */}
-      {activeTab === 'customer-qr' && (
-        <div className="bg-white rounded-2xl border border-slate-100 shadow-sm p-6 space-y-5">
-          <div>
-            <h2 className="font-bold text-slate-800 text-lg flex items-center gap-2">
-              <ShoppingBag size={20} className="text-indigo-500" />
-              Customer QR Code
-            </h2>
-            <p className="text-slate-500 text-sm mt-1">
-              Print this QR and place it at your counter. Customers scan it to view their bills,
-              place orders, and save bills to WhatsApp.
-            </p>
-          </div>
-
-          {/* How it works */}
-          <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 space-y-2">
-            <p className="text-xs font-bold text-indigo-800 uppercase tracking-wide">How it works</p>
-            <ul className="text-xs text-indigo-700 space-y-1 list-disc list-inside">
-              <li>Print this QR and stick it at your billing counter</li>
-              <li>Customer scans QR → opens the shop page directly</li>
-              <li>Customer views their last 5 bills and saves to WhatsApp</li>
-              <li>Customer can also browse products and place orders</li>
-            </ul>
-          </div>
-
-          {customerUrl ? (
-            <>
+          {activeTab !== 'profile' && (
+            <div className={`${styles.surface} space-y-4`} key={activeTab}>
+              <header className={styles.sectionHeading}>
+                <h2>{workerTab ? 'Worker QR code' : 'Customer QR code'}</h2>
+                <p>
+                  {workerTab
+                    ? 'Share this code with your staff so they can open the order queue.'
+                    : 'Display this code at checkout so customers can find bills and place orders.'}
+                </p>
+              </header>
               <QRCodeDisplay
-                url={customerUrl}
-                label="View Your Bill"
+                url={qrUrl}
+                label={workerTab ? 'Worker Order Queue' : 'View Your Bill'}
                 sublabel={shop.name}
-                headerBg="bg-indigo-600"
+                headerBg="bg-blue-800"
                 headerText="text-white"
                 size={220}
               />
-
-              <div className="bg-slate-50 rounded-xl p-3 border border-slate-100">
-                <p className="text-xs text-slate-500 font-medium mb-1">Permanent QR URL</p>
-                <a
-                  href={customerUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-indigo-600 text-xs break-all hover:underline"
-                >
-                  {customerUrl}
+              <div className="rounded-lg border border-slate-200 bg-slate-50 p-3">
+                <p className="mb-1 text-sm font-semibold text-slate-700">{workerTab ? 'Order queue link' : 'Customer page link'}</p>
+                <a href={qrUrl} target="_blank" rel="noreferrer" className="break-all text-sm text-blue-800 underline">
+                  {qrUrl}
                 </a>
               </div>
-
-              {/* Print Poster button */}
-              <div className="flex gap-2 w-full max-w-[280px] mx-auto">
-                <a
-                  href={customerUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-slate-100 text-slate-700 text-sm font-semibold hover:bg-slate-200 transition"
-                >
-                  <ExternalLink size={15} /> Preview
-                </a>
-                <a
-                  href={`/${shopId}/customer/print`}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="flex-1 flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-indigo-600 text-white text-sm font-semibold hover:bg-indigo-700 transition"
-                >
-                  <Printer size={15} /> Print Poster
-                </a>
-              </div>
-            </>
-          ) : (
-            <div className="text-center py-8 text-slate-400 text-sm">
-              QR code ID not found. Please save your shop profile first.
+              {!workerTab && (
+                <div className="mx-auto flex w-full max-w-xs flex-wrap gap-2">
+                  <a href={qrUrl} target="_blank" rel="noreferrer" className={`${styles.secondaryButton} flex-1`}>
+                    <ExternalLink size={16} aria-hidden="true" /> Preview
+                  </a>
+                  <a href={`/${shopId}/customer/print`} target="_blank" rel="noreferrer" className={`${styles.primaryButton} flex-1`}>
+                    <Printer size={16} aria-hidden="true" /> Print poster
+                  </a>
+                </div>
+              )}
             </div>
           )}
-        </div>
-      )}
+        </section>
+      </div>
     </div>
   );
 }

@@ -1,3 +1,4 @@
+import { authorize } from '@/lib/shop-authorization';
 /**
  * /api/products/kirana-import
  * ─────────────────────────────────────────────────────────────────────────────
@@ -13,27 +14,28 @@
  */
 
 import { NextResponse } from 'next/server';
-import { collection, addDoc, getDocs, query, where } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+
+import { serverDb } from '@/lib/server-db';
 import { KIRANA_PRODUCTS } from "@/lib/kirana-catalog";
 
 export async function POST(req: Request) {
   try {
     const { shopId } = await req.json();
+    const access = await authorize(req, shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
 
     if (!shopId) {
       return NextResponse.json({ error: 'Shop ID is required' }, { status: 400 });
     }
 
     // Fetch existing products to avoid duplicates
-    const existingSnap = await getDocs(
-      query(collection(db, "products"), where("shopId", "==", shopId))
-    );
+    const existingSnap = await db.collection("products").where("shopId", "==", shopId).get();
     const existingNames = new Set(
       existingSnap.docs.map(d => (d.data().name || "").toLowerCase().trim())
     );
 
-    const productsRef = collection(db, "products");
+    const productsRef = db.collection("products");
     let imported = 0;
     let skipped = 0;
 
@@ -42,7 +44,7 @@ export async function POST(req: Request) {
       if (existingNames.has(nameLower)) { skipped++; continue; }
 
       // Normalized schema — matches the main POST /api/products route exactly
-      await addDoc(productsRef, {
+      await productsRef.add({
         shopId,
         name: product.name,
         localName: product.localName || null,

@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 import { useState, useEffect } from 'react';
 import { useParams, useRouter } from 'next/navigation';
@@ -11,7 +12,7 @@ export default function BillViewPage() {
   const [bill, setBill] = useState<any>(null);
 
   useEffect(() => {
-    fetch(`/api/bills/${params.id}`)
+    merchantFetch(`/api/bills/${params.id}`)
       .then(r => r.json())
       .then(data => {
         if (!data.error) setBill(data);

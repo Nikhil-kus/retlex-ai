@@ -1,160 +1,229 @@
 'use client';
 
-/**
- * AnalyticsPageContent — extracted from src/app/analytics/page.tsx
- * Converted from server component to client component.
- * Accepts shop/shopId as props instead of scanning the shops collection.
- */
-
-import { useState, useEffect } from 'react';
-import { ChartColumn, TrendingUp, IndianRupee, PackageOpen } from 'lucide-react';
-import type { Shop, Bill } from '@/types';
+import { useEffect, useState } from 'react';
+import { ChartColumn, CircleAlert, IndianRupee, RotateCw, TrendingUp } from 'lucide-react';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
+import type { Bill, Shop } from '@/types';
+import styles from './AnalyticsPageContent.module.css';
 
 interface Props {
   shop: Shop;
   shopId: string;
 }
 
-export default function AnalyticsPageContent({ shop, shopId }: Props) {
-  const [allBills, setAllBills] = useState<Bill[]>([]);
-  const [loading, setLoading] = useState(true);
+const periods = [
+  { id: 'today', label: 'Today' },
+  { id: 'week', label: 'This week' },
+  { id: 'month', label: 'This month' },
+] as const;
 
-  useEffect(() => {
-    fetch(`/api/bills?shopId=${shopId}`)
-      .then(r => r.json())
-      .then(data => { if (Array.isArray(data)) setAllBills(data); })
-      .finally(() => setLoading(false));
-  }, [shopId]);
+type Period = typeof periods[number]['id'];
+type Totals = { sales: number; profit: number; count: number };
+type ProductSales = { name: string; quantity: number; revenue: number };
 
-  const now = new Date();
-  const today = new Date(now); today.setHours(0, 0, 0, 0);
-  const startOfWeek = new Date(today); startOfWeek.setDate(today.getDate() - today.getDay());
+const formatMoney = new Intl.NumberFormat('en-IN', {
+  style: 'currency',
+  currency: 'INR',
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 2,
+}).format;
+
+const formatCount = new Intl.NumberFormat('en-IN', { maximumFractionDigits: 20 }).format;
+
+function addBill(totals: Totals, bill: Bill) {
+  totals.sales += bill.totalAmount;
+  totals.profit += bill.profit;
+  totals.count += 1;
+}
+
+function summarizeBills(bills: Bill[]) {
+  const today = new Date();
+  today.setHours(0, 0, 0, 0);
+  const startOfWeek = new Date(today);
+  startOfWeek.setDate(today.getDate() - today.getDay());
   const startOfMonth = new Date(today.getFullYear(), today.getMonth(), 1);
 
-  const withDate = allBills.map(b => ({
-    ...b,
-    _date: b.createdAt ? new Date(b.createdAt) : new Date(0),
-  }));
+  const byPeriod: Record<Period, Totals> = {
+    today: { sales: 0, profit: 0, count: 0 },
+    week: { sales: 0, profit: 0, count: 0 },
+    month: { sales: 0, profit: 0, count: 0 },
+  };
+  const lifetime = { sales: 0, profit: 0, count: 0 };
+  const productSales = new Map<string, ProductSales>();
+  let unpaid = 0;
 
-  const dailyBills = withDate.filter(b => b._date >= today);
-  const weeklyBills = withDate.filter(b => b._date >= startOfWeek);
-  const monthlyBills = withDate.filter(b => b._date >= startOfMonth);
+  for (const bill of bills) {
+    const date = new Date(bill.createdAt || 0);
+    if (date >= today) addBill(byPeriod.today, bill);
+    if (date >= startOfWeek) addBill(byPeriod.week, bill);
+    if (date >= startOfMonth) addBill(byPeriod.month, bill);
+    addBill(lifetime, bill);
+    if (bill.status === 'UNPAID') unpaid += bill.totalAmount;
 
-  const calcStats = (bills: typeof withDate) => ({
-    sales: bills.reduce((acc, b) => acc + b.totalAmount, 0),
-    profit: bills.reduce((acc, b) => acc + b.profit, 0),
-    count: bills.length,
-  });
-
-  const daily = calcStats(dailyBills);
-  const weekly = calcStats(weeklyBills);
-  const monthly = calcStats(monthlyBills);
-  const lifetime = calcStats(withDate);
-
-  // Top products
-  const productSales: Record<string, { name: string; qty: number; revenue: number }> = {};
-  allBills.forEach(b => {
-    b.items.forEach(item => {
-      if (!productSales[item.name]) productSales[item.name] = { name: item.name, qty: 0, revenue: 0 };
-      productSales[item.name].qty += item.quantity;
-      productSales[item.name].revenue += item.total;
-    });
-  });
-  const topProducts = Object.values(productSales).sort((a, b) => b.revenue - a.revenue).slice(0, 5);
-
-  if (loading) {
-    return (
-      <div className="p-6 md:p-10 max-w-6xl mx-auto">
-        <div className="text-slate-400 text-sm">Loading analytics...</div>
-      </div>
-    );
+    for (const item of bill.items) {
+      const product = productSales.get(item.name);
+      if (product) {
+        product.quantity += item.quantity;
+        product.revenue += item.total;
+      } else {
+        productSales.set(item.name, { name: item.name, quantity: item.quantity, revenue: item.total });
+      }
+    }
   }
 
+  const topProducts = [...productSales.values()]
+    .sort((a, b) => b.revenue - a.revenue)
+    .slice(0, 5);
+
+  return { byPeriod, lifetime, unpaid, topProducts };
+}
+
+type Report = ReturnType<typeof summarizeBills>;
+type LoadResult = { shopId: string; attempt: number; report: Report | null };
+
+export default function AnalyticsPageContent({ shop, shopId }: Props) {
+  const [period, setPeriod] = useState<Period>('today');
+  const [attempt, setAttempt] = useState(0);
+  const [result, setResult] = useState<LoadResult | null>(null);
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function loadAnalytics() {
+      try {
+        const params = new URLSearchParams({ shopId });
+        const response = await merchantFetch('/api/bills?' + params, { signal: controller.signal });
+        if (!response.ok) throw new Error('Bills request failed');
+        const bills: unknown = await response.json();
+        if (!Array.isArray(bills)) throw new Error('Invalid bills response');
+        if (controller.signal.aborted) return;
+        setResult({ shopId, attempt, report: summarizeBills(bills) });
+      } catch {
+        if (!controller.signal.aborted) setResult({ shopId, attempt, report: null });
+      }
+    }
+
+    void loadAnalytics();
+    return () => controller.abort();
+  }, [shopId, attempt]);
+
+  const current = result?.shopId === shopId && result.attempt === attempt ? result : null;
+  const report = current?.report;
+  const stats = report?.byPeriod[period];
+
   return (
-    <div className="p-6 md:p-10 max-w-6xl mx-auto space-y-8">
-      <div>
-        <h1 className="text-3xl font-bold tracking-tight text-slate-900 flex items-center gap-3">
-          <ChartColumn className="text-indigo-600" />
-          Business Analytics
-        </h1>
-        <p className="text-slate-500 mt-1">Track performance for {shop.name}.</p>
-      </div>
-
-      <div className="grid gap-6 md:grid-cols-3">
-        {[
-          { label: 'Today', stats: daily, color: 'border-t-indigo-500' },
-          { label: 'This Week', stats: weekly, color: 'border-t-emerald-500' },
-          { label: 'This Month', stats: monthly, color: 'border-t-blue-500' },
-        ].map(({ label, stats, color }) => (
-          <div key={label} className={`bg-white p-6 rounded-2xl shadow-sm border border-slate-100 border-t-4 ${color}`}>
-            <h2 className="text-lg font-semibold text-slate-700 mb-4">{label}</h2>
-            <div className="space-y-4">
-              <div className="flex justify-between items-center">
-                <span className="text-slate-500 text-sm">Sales</span>
-                <span className="text-xl font-bold text-slate-900">₹{stats.sales.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="text-slate-500 text-sm">Profit</span>
-                <span className="text-lg font-semibold text-emerald-600">₹{stats.profit.toFixed(2)}</span>
-              </div>
-              <div className="flex justify-between items-center">
-                <span className="text-slate-500 text-sm">Bills Generated</span>
-                <span className="font-medium text-slate-700">{stats.count}</span>
-              </div>
-            </div>
-          </div>
-        ))}
-      </div>
-
-      <div className="grid gap-6 md:grid-cols-2 mt-8">
-        <div className="bg-white p-6 rounded-2xl shadow-sm border border-slate-100">
-          <h2 className="text-lg font-semibold mb-6 flex items-center gap-2">
-            <TrendingUp className="text-indigo-500" size={20} /> Top Selling Products
-          </h2>
-          {topProducts.length === 0 ? (
-            <p className="text-slate-500 text-sm text-center py-8">No sales data available yet.</p>
-          ) : (
-            <div className="space-y-4">
-              {topProducts.map((p, i) => (
-                <div key={p.name} className="flex justify-between items-center pb-4 border-b border-slate-50 last:border-0 last:pb-0">
-                  <div className="flex items-center gap-3">
-                    <span className="font-bold text-slate-300">#{i + 1}</span>
-                    <div>
-                      <p className="font-medium text-slate-800">{p.name}</p>
-                      <p className="text-xs text-slate-500">{p.qty} items sold</p>
-                    </div>
-                  </div>
-                  <span className="font-bold text-indigo-600">₹{p.revenue.toFixed(2)}</span>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-
-        <div className="bg-gradient-to-br from-slate-900 to-indigo-950 p-6 rounded-2xl shadow-sm text-white flex flex-col justify-between">
+    <div className={styles.page}>
+      <div className={styles.container}>
+        <header className={styles.header}>
+          <div className={styles.pageIcon}><ChartColumn aria-hidden="true" size={23} /></div>
           <div>
-            <h2 className="text-lg font-semibold mb-2 flex items-center gap-2 text-indigo-200">
-              <IndianRupee size={20} /> Financial Summary
-            </h2>
-            <p className="text-slate-400 text-sm">Lifetime metrics across all generated bills.</p>
+            <h1>Analytics</h1>
+            <p>{shop.name}</p>
           </div>
-          <div className="grid grid-cols-2 gap-6 mt-8">
-            <div>
-              <p className="text-slate-400 text-sm mb-1">Total Revenue</p>
-              <p className="text-3xl font-bold">₹{lifetime.sales.toFixed(2)}</p>
+        </header>
+
+        {!current ? (
+          <div className={styles.loading} role="status">
+            <span>Loading analytics…</span>
+            <div className={styles.placeholder} aria-hidden="true">
+              <span />
+              <span />
+              <span />
             </div>
-            <div>
-              <p className="text-slate-400 text-sm mb-1">Total Profit</p>
-              <p className="text-3xl font-bold text-emerald-400">₹{lifetime.profit.toFixed(2)}</p>
+          </div>
+        ) : !report || !stats ? (
+          <div className={styles.error}>
+            <p role="alert"><CircleAlert size={19} aria-hidden="true" /> Couldn’t load analytics.</p>
+            <button type="button" className={styles.retry} onClick={() => setAttempt(value => value + 1)}>
+              <RotateCw size={16} aria-hidden="true" /> Try again
+            </button>
+          </div>
+        ) : (
+          <>
+            <section className={styles.overview} aria-labelledby="sales-heading">
+              <div className={styles.overviewHeader}>
+                <h2 id="sales-heading">Sales overview</h2>
+                <div className={styles.periods} role="group" aria-label="Sales period">
+                  {periods.map(option => (
+                    <button
+                      key={option.id}
+                      type="button"
+                      aria-pressed={period === option.id}
+                      onClick={() => setPeriod(option.id)}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+              <dl className={styles.metrics} aria-live="polite" aria-atomic="true">
+                <div>
+                  <dt>Sales</dt>
+                  <dd>{formatMoney(stats.sales)}</dd>
+                </div>
+                <div>
+                  <dt>Profit</dt>
+                  <dd data-tone={stats.profit < 0 ? 'negative' : 'positive'}>{formatMoney(stats.profit)}</dd>
+                </div>
+                <div>
+                  <dt>Bills generated</dt>
+                  <dd>{formatCount(stats.count)}</dd>
+                </div>
+              </dl>
+            </section>
+
+            <div className={styles.details}>
+              <section className={styles.panel} aria-labelledby="products-heading">
+                <div className={styles.panelHeader}>
+                  <TrendingUp size={20} aria-hidden="true" />
+                  <h2 id="products-heading">Top selling products</h2>
+                </div>
+                {report.topProducts.length === 0 ? (
+                  <p className={styles.empty}>Products will appear here after you record a sale.</p>
+                ) : (
+                  <ol className={styles.products} role="list">
+                    {report.topProducts.map((product, index) => (
+                      <li key={product.name} className={styles.product}>
+                        <span className={styles.rank} aria-hidden="true">{index + 1}</span>
+                        <div className={styles.productInfo}>
+                          <p>{product.name}</p>
+                          <span>{formatCount(product.quantity)} {product.quantity === 1 ? 'item' : 'items'} sold</span>
+                        </div>
+                        <span className={styles.revenue}>{formatMoney(product.revenue)}</span>
+                      </li>
+                    ))}
+                  </ol>
+                )}
+              </section>
+
+              <section className={styles.panel} aria-labelledby="finance-heading">
+                <div className={styles.panelHeader}>
+                  <IndianRupee size={20} aria-hidden="true" />
+                  <h2 id="finance-heading">Financial summary</h2>
+                </div>
+                <p className={styles.panelSubtitle}>Across all generated bills</p>
+                <dl className={styles.finances}>
+                  <div>
+                    <dt>Total revenue</dt>
+                    <dd>{formatMoney(report.lifetime.sales)}</dd>
+                  </div>
+                  <div>
+                    <dt>Total profit</dt>
+                    <dd data-tone={report.lifetime.profit < 0 ? 'negative' : 'positive'}>
+                      {formatMoney(report.lifetime.profit)}
+                    </dd>
+                  </div>
+                  <div>
+                    <dt>Unpaid balance</dt>
+                    <dd data-tone={report.unpaid > 0 ? 'outstanding' : undefined}>
+                      {formatMoney(report.unpaid)}
+                    </dd>
+                  </div>
+                </dl>
+              </section>
             </div>
-          </div>
-          <div className="mt-8 pt-6 border-t border-slate-700/50 flex items-center justify-between">
-            <span className="text-slate-300">Total Unpaid Pipeline</span>
-            <span className="font-bold text-rose-400">
-              ₹{withDate.filter(b => b.status === 'UNPAID').reduce((a, b) => a + b.totalAmount, 0).toFixed(2)}
-            </span>
-          </div>
-        </div>
+          </>
+        )}
       </div>
     </div>
   );

@@ -1,0 +1,9 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Merchant and public traffic must pass through the authorized server routes.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

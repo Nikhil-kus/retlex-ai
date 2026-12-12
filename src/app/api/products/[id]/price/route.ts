@@ -1,10 +1,14 @@
+import { authorize } from '@/lib/shop-authorization';
 import { NextResponse } from 'next/server';
-import { doc, updateDoc } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+
+import { serverDb } from '@/lib/server-db';
 
 export async function PUT(request: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const data = await request.json();
+    const access = await authorize(request, data.shopId, { collection: 'products', id: (await params).id });
+    if (access instanceof Response) return access;
+    const db = await serverDb();
     const { id } = await params;
     
     // Only update price fields - much faster than full update
@@ -13,7 +17,7 @@ export async function PUT(request: Request, { params }: { params: Promise<{ id: 
       costPrice: parseFloat(data.costPrice || 0),
     };
     
-    await updateDoc(doc(db, "products", id), updateData);
+    await db.collection("products").doc(id).update(updateData);
     
     return NextResponse.json({ id, ...updateData });
   } catch (error) {

@@ -3,8 +3,9 @@
  */
 export function generateWhatsAppMessage(
   shopName: string,
-  cartItems: any[],
-  totalAmount: number
+  cartItems: { name: string; quantity: number; unit?: string; baseUnit?: string; itemTotal?: number }[],
+  totalAmount: number,
+  paymentStatus: string = 'UNPAID'
 ): string {
   let message = `🏪 ${shopName}\n`;
   message += `Items:\n`;
@@ -17,7 +18,7 @@ export function generateWhatsAppMessage(
   });
 
   message += `Total Amount: ₹${totalAmount.toFixed(2)}\n`;
-  message += `Status: ✅ Paid\n`;
+  message += `Status: ${paymentStatus === 'PAID' ? 'Paid' : 'Unpaid'}\n`;
   message += `🙏 Thank you for shopping with us!\n`;
   message += `Visit again 😊`;
 
@@ -47,5 +48,7 @@ export function openWhatsAppChat(phoneNumber: string, message: string): void {
 
   // Open WhatsApp
   const whatsappUrl = `https://wa.me/${formattedPhone}?text=${encodedMessage}`;
-  window.open(whatsappUrl, '_blank');
+  const chat = window.open(whatsappUrl, '_blank');
+  if (!chat) throw new Error('WhatsApp could not open. The order is already saved.');
+  chat.opener = null;
 }

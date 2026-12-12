@@ -1,3 +1,4 @@
+'use client';
 /**
  * /[shopId]/customer
  * ─────────────────────────────────────────────────────────────────────────────
@@ -8,11 +9,10 @@
  * This avoids duplicating the 1000-line customer page.
  * ─────────────────────────────────────────────────────────────────────────────
  */
-'use client';
+
 
 import { useEffect, useState } from 'react';
 import { useParams } from 'next/navigation';
-import { shopCache } from '@/lib/session-cache';
 import CustomerPage from '@/app/customer/page';
 
 export default function ShopCustomerPage() {
@@ -23,19 +23,11 @@ export default function ShopCustomerPage() {
   useEffect(() => {
     if (!shopId) return;
 
-    const cached = shopCache.get();
-    // If cache already has this shop, render immediately
-    if (cached && cached.id === shopId && !cached.error) {
-      setReady(true);
-      return;
-    }
-
-    // Fetch the correct shop and seed the cache before rendering CustomerPage
-    fetch(`/api/shops/${shopId}`)
+    fetch(`/api/customer/${shopId}`)
       .then(r => r.json())
       .then(data => {
         if (data && !data.error) {
-          shopCache.set(data);
+
         }
         setReady(true);
       })

@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 /**
  * src/lib/shop-context.tsx
@@ -10,7 +11,7 @@
  *   - This context reads the shopId from the URL params (passed by the layout)
  *     and fetches the shop document from Firestore once per session.
  *   - All child pages call `useShop()` to get the current shop — no more
- *     individual `fetch('/api/shop')` calls scattered across every page.
+ *     individual `merchantFetch('/api/shop')` calls scattered across every page.
  *
  * Multi-tenant isolation:
  *   - Each shop's data is scoped to its shopId.
@@ -92,7 +93,7 @@ export function ShopProvider({ shopId, children }: ShopProviderProps) {
     setError(null);
 
     try {
-      const res = await fetch(`/api/shops/${shopId}`);
+      const res = await merchantFetch(`/api/shops/${shopId}`);
       if (!res.ok) {
         const data = await res.json();
         setError(data.error || 'Shop not found');

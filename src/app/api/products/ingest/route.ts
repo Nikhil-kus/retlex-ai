@@ -1,3 +1,4 @@
+import { authorize } from '@/lib/shop-authorization';
 /**
  * POST /api/products/ingest
  * ─────────────────────────────────────────────────────────────────────────────
@@ -17,8 +18,8 @@
  */
 
 import { NextResponse } from 'next/server';
-import { collection, getDocs, query, where } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+
+import { serverDb } from '@/lib/server-db';
 import Fuse from 'fuse.js';
 
 // ── Types ─────────────────────────────────────────────────────────────────────
@@ -62,6 +63,9 @@ async function fetchOpenFoodFactsImage(productName: string): Promise<string | nu
 export async function POST(request: Request) {
   try {
     const { imageBase64, shopId } = await request.json();
+    const access = await authorize(request, shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
 
     if (!imageBase64 || !shopId) {
       return NextResponse.json({ error: 'Missing imageBase64 or shopId' }, { status: 400 });
@@ -74,12 +78,12 @@ export async function POST(request: Request) {
 
     // ── 1. Fetch existing shop products + global catalog in parallel ──────────
     const [shopProductsSnap, globalCatalogSnap] = await Promise.all([
-      getDocs(query(collection(db, 'products'), where('shopId', '==', shopId))),
-      getDocs(collection(db, 'globalCatalog')),
+      db.collection('products').where('shopId', '==', shopId).get(),
+      db.collection('globalCatalog').get(),
     ]);
 
     const shopProducts = shopProductsSnap.docs.map(d => ({ id: d.id, ...d.data() as any }));
-    const globalCatalog = globalCatalogSnap.docs.map(d => ({ id: d.id, ...d.data() as any }));
+    const globalCatalog = globalCatalogSnap.docs.filter(d => !d.data().sourceShopId || d.data().sourceShopId === shopId).map(d => ({ id: d.id, ...d.data() as any }));
 
     const shopProductNames = new Set(shopProducts.map((p: any) => (p.name || '').toLowerCase().trim()));
 

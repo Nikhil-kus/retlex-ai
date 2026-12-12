@@ -1,14 +1,18 @@
+import { authorize } from '@/lib/shop-authorization';
 import { NextResponse } from 'next/server';
-import { collection, getDocs, query, where } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+
+import { serverDb } from '@/lib/server-db';
 
 export async function POST(request: Request) {
   try {
     const { imageBase64, shopId } = await request.json();
+    const access = await authorize(request, shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
     if (!imageBase64 || !shopId) return NextResponse.json({ error: 'Missing image or shopId' }, { status: 400 });
 
-    const q = query(collection(db, "products"), where("shopId", "==", shopId));
-    const querySnapshot = await getDocs(q);
+    const q = db.collection("products").where("shopId", "==", shopId);
+    const querySnapshot = await q.get();
     const catalog = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }) as any);
 
     // In a real production app, you would send `imageBase64` to an AI model like GPT-4 Vision, 

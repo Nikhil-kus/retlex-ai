@@ -1,10 +1,14 @@
-
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
+
+
 import Fuse from 'fuse.js';
 import { createProductSuggestions } from '@/lib/product-suggestions';
 import { createVoiceProductMatcher, normalizeVoiceName, voiceQuantityForProduct, totalQuantityPlan } from '@/lib/voice-product-matcher';
 import { parseVoiceItems } from '@/lib/voice-parser';
 import { canCorrectProductByVoice } from '@/lib/voice-review';
+import { startAutomaticReview } from '@/lib/automatic-review';
+import { correctionHeaders, signInForCorrection } from '@/lib/correction-headers';
 import { startCorrectionRecording } from '@/lib/correction-recording';
 
 import { useState, useEffect, useRef } from 'react';
@@ -13,7 +17,8 @@ import { Search, Camera, FileText, Upload, Plus, Minus, Trash, CheckCircle, Shop
 import { useHindi, CATEGORY_HINDI, CATEGORY_IMAGES } from '@/lib/hindi-context';
 import { catalogCache, voicePrefsCache } from '@/lib/session-cache';
 import type { Shop } from '@/types';
-import { generateWhatsAppMessage, openWhatsAppChat } from '@/lib/whatsapp-utils';
+import { saveOrderThenMessage } from '@/lib/save-order-message';
+import { openWhatsAppChat } from '@/lib/whatsapp-utils';
 import { getBillNumber, getBillIdentifier, formatProductPackSize } from '@/lib/bill-utils';
 import { transliterateHinglishToHindi } from '@/lib/transliterate';
 import ProductEditor from '@/components/ProductEditor';
@@ -65,6 +70,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const [finalTranscript, setFinalTranscript] = useState("");
   const recognitionRef = useRef<any>(null);
   const correctionRef = useRef<{ recording: ReturnType<typeof startCorrectionRecording>; request: AbortController } | null>(null);
+  const pendingRequests = useRef(new Set<AbortController>());
+  const automaticRef = useRef<AbortController | null>(null);
   const isListeningRef = useRef(false);
   const heldInputRef = useRef<number | string | null>(null);
   const releaseTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -285,12 +292,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       const _cacheKey = `${item.name}__${item.unit}__${item.quantity}__${item.requestedPrice ?? ''}__${item.rawText || ''}__${JSON.stringify([item.saleForm, item.packSize, item.packetCount])}`;
       if (matchCacheRef.current.has(_cacheKey)) {
         // ── [TRACE] ──────────────────────────────────────────────────────────
-        if (/धनिया/i.test(item.name) || /dhaniya/i.test(item.name)) {
-          const cached = matchCacheRef.current.get(_cacheKey);
-          console.log('%c[TRACE] 🔁 CACHE HIT for "' + item.name + '" — returning:', 'color:#cc0000;font-weight:bold', {
-            name: cached?.name, localName: cached?.localName, productId: cached?.productId, cacheKey: _cacheKey
-          });
-        }
         // ── [/TRACE] ─────────────────────────────────────────────────────────
         // ── [DEBUG PANEL] record cache hit ───────────────────────────────────
         if (_isDebug) {
@@ -459,10 +460,15 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     ? suggestionsRef.current?.sizes(product) || [] : [];
 
   const startCorrection = async (idx: number) => {
-    const original = reviewItems[idx];
+    let original = reviewItems[idx];
     if (!canCorrectProductByVoice(original)) {
       heldInputRef.current = null;
       return;
+    }
+    if (original.voiceId) {
+      const claimed = { ...original, voiceRevision: crypto.randomUUID(), voiceStatus: undefined };
+      setReviewItems(items => items.map(item => item.voiceId === claimed.voiceId ? claimed : item));
+      original = claimed;
     }
     const { name, price } = original;
     const recording = startCorrectionRecording();
@@ -484,9 +490,9 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         return;
       }
       clearVoiceHold();
-      const response = await fetch('/api/voice/correction', {
+      const response = await merchantFetch('/api/voice/correction', {
         method: 'POST',
-        headers: { 'Content-Type': 'audio/wav' },
+        headers: await correctionHeaders(shop.id, catalog, original.matchCandidates),
         body: audio,
         signal: AbortSignal.any([request.signal, AbortSignal.timeout(18_000)]),
       });
@@ -516,14 +522,14 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         replacement = { ...replacement, ...converted, parsedQty: quantity, parsedUnit: unit,
           hasExplicitQty: original.hasExplicitQty, packetCount: original.packetCount };
       }
-      const updated = { ...replacement, suggestions: getSuggestions(replacement) };
+      const updated = { ...replacement, voiceId: original.voiceId, suggestions: getSuggestions(replacement) };
       // A deleted, replaced or manually edited card takes precedence over a late reply.
       setReviewItems(items => items.map((item, itemIdx) =>
-        itemIdx === idx && item === original && item.name === name && item.price === price ? updated : item));
+        (original.voiceId ? item.voiceId === original.voiceId : itemIdx === idx) && item === original && item.name === name && item.price === price ? updated : item));
       setVoiceMessage(updated.productId ? 'Product corrected.' : 'Product recognized. Choose the correct brand or pack size from the suggestions.');
     } catch (error) {
       if (!request.signal.aborted) {
-        setVoiceMessage(capturing && error instanceof Error ? error.message
+        setVoiceMessage(error instanceof Error && (capturing || error.message.startsWith('Sign in')) ? error.message
           : error instanceof Error && error.name === 'TimeoutError' ? 'Voice correction timed out. Hold the card to retry.'
           : 'Could not transcribe the recording. Hold the card to retry.');
       }
@@ -586,6 +592,42 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     const recognition = voiceEngine.engine === 'vosk'
       ? voiceEngine.createRecognition()
       : new SpeechRecognition();
+    const request = new AbortController();
+    automaticRef.current = request;
+    pendingRequests.current.add(request);
+    request.signal.addEventListener('abort', () => pendingRequests.current.delete(request), { once: true });
+    const automatic = voiceEngine.engine === 'browser' ? startAutomaticReview(request.signal,
+      text => processVoiceTextToItems(text).items,
+      async (audio, cards) => {
+        const headers = await correctionHeaders(shop.id, catalog, cards.flatMap(card => card.matchCandidates || []));
+        const response = await merchantFetch('/api/voice/correction', { method: 'POST', body: audio, headers,
+          signal: AbortSignal.any([request.signal, AbortSignal.timeout(18000)]) });
+        if (response.status === 401 || response.status === 403) throw new Error('Sign in with an account authorized for this shop.');
+        if (!response.ok) throw new Error('Correction failed');
+        return (await response.json()).transcript;
+      },
+      (original, replacement) => {
+        const updated = { ...replacement, suggestions: getSuggestions(replacement) };
+        const replace = (item: typeof original) => !request.signal.aborted && item.voiceId === original.voiceId &&
+          item.voiceRevision === original.voiceRevision ? updated : item;
+        baseReviewItemsRef.current = baseReviewItemsRef.current.map(replace);
+        setReviewItems(items => items.map(replace));
+      }, card => {
+        setReviewItems(items => [...items, { ...card, suggestions: getSuggestions(card) }]);
+        setIsReviewing(true);
+      }) : null;
+    recognition.releaseAudio = automatic?.releaseMic;
+    recognition.onspeechstart = automatic?.speechStart;
+    recognition.onspeechend = automatic?.speechEnd;
+    const startRecognizer = () => {
+      const track = automatic?.track();
+      if (track?.readyState === 'live') {
+        try { recognition.start(track); return; } catch (error) {
+          if (!(error instanceof TypeError || (error instanceof DOMException && error.name === 'NotSupportedError'))) throw error;
+        }
+      }
+      recognition.start();
+    };
     recognition.lang = "hi-IN";
     recognition.continuous = true;
     recognition.interimResults = true;
@@ -622,6 +664,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
             merged = mergeOverlappingStrings(merged, text);
         }
 
+        automatic?.results(event.results);
         currentBreathRef.current = merged;
         if (_isDebug) _mergeCallSiteRef.current = 'onresult-global';
         const fullText = mergeOverlappingStrings(globalTranscriptRef.current, merged);
@@ -753,7 +796,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
 
                 // ── TIMING: setState ──────────────────────────────────────────
                 const _tSetState = performance.now();
-                setReviewItems(finalItems);
+                const baseCount = baseReviewItemsRef.current.length;
+                setReviewItems(automatic ? [...finalItems.slice(0, baseCount), ...automatic.cards(finalItems.slice(baseCount))] : finalItems);
                 setIsReviewing(true);
                 const _tSetStateEnd = performance.now();
 
@@ -793,7 +837,13 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
 
     recognition.onerror = (e: any) => {
         if (recognitionRef.current !== recognition) return;
-        console.error("Speech Error:", e.error || e);
+        console.error("Speech recognition error:", e.error);
+        if (e.error === 'network' && automatic) {
+          clearVoiceHold();
+          recognition.releaseAudio?.();
+          setVoiceMessage('Browser recognition lost its connection. Reviewing captured speech.');
+          return;
+        }
         if (e.error !== 'no-speech') {
           stopVoiceInput();
           setVoiceMessage('Could not hear you. Hold again to retry.');
@@ -834,23 +884,37 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
           debugDataRef.current.currentBreath    = '';
         }
         // ── [/PROVE] ─────────────────────────────────────────────────────────
+        automatic?.closeBreath();
         currentBreathRef.current = "";
         if (isListeningRef.current && (heldInputRef.current !== null || releaseTimerRef.current !== null)) {
-          try { recognition.start(); return; } catch (_) { stopVoiceInput(); }
+          try { startRecognizer(); return; } catch (_) { stopVoiceInput(); }
         }
         recognitionRef.current = null;
+        if (automatic) void automatic.finish().finally(() => pendingRequests.current.delete(request));
+        else pendingRequests.current.delete(request);
     };
 
-    try {
-        recognition.start();
-    } catch(e) {
+    let began = false;
+    request.signal.addEventListener('abort', () => {
+      if (!began && recognitionRef.current === recognition) recognitionRef.current = null;
+    }, { once: true });
+    const begin = () => {
+      if (!isListeningRef.current) { request.abort(); recognitionRef.current = null; return; }
+      try {
+        began = true;
+        startRecognizer();
+      } catch(e) {
+        request.abort();
         console.error("Failed to start mic:", e);
         setIsListening(false);
         isListeningRef.current = false;
         heldInputRef.current = null;
         recognitionRef.current = null;
         setVoiceMessage('Could not start the microphone. Hold again to retry.');
-    }
+      }
+    };
+    if (automatic) automatic.start(begin);
+    else begin();
   };
 
   const clearVoiceHold = () => {
@@ -871,6 +935,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   };
 
   const stopVoiceInput = () => {
+    if (recognitionRef.current) automaticRef.current?.abort();
     clearVoiceHold();
     if (correctionRef.current) {
       abortCorrection();
@@ -890,7 +955,12 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       if (correction) {
         clearVoiceHold();
         correction.recording.stop();
-      } else stopVoiceInput();
+      } else {
+        clearVoiceHold();
+        const recognition = recognitionRef.current;
+        try { recognition?.stop(); } catch { automaticRef.current?.abort(); }
+        recognition?.releaseAudio?.();
+      }
     }, 500);
   };
 
@@ -933,6 +1003,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   });
 
   useEffect(() => {
+    const requests = pendingRequests.current;
     const release = (event: PointerEvent) => {
       if (heldInputRef.current === event.pointerId) releaseVoiceInput();
     };
@@ -955,12 +1026,13 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         releaseTimerRef.current = null;
       }
       isListeningRef.current = false;
+      for (const request of requests) request.abort();
       abortCorrection();
       const recognition = recognitionRef.current;
       recognitionRef.current = null;
       try { recognition?.abort(); } catch (_) {}
     };
-  }, []);
+  }, [initialShop.id]);
 
   const router = useRouter();
   const shop = initialShop;
@@ -971,6 +1043,14 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const [productEditor, setProductEditor] = useState<{ product: any | null } | null>(null);
   const [mode, setMode] = useState<'MANUAL' | 'OCR' | 'PENDING'>('OCR');
   const voiceEngine = useVoiceEngine(catalog);
+  const connectVoice = async () => {
+    try {
+      await signInForCorrection(shop.id);
+      setVoiceMessage('Signed in. Voice correction is ready for this shop.');
+    } catch (error) {
+      setVoiceMessage(error instanceof Error && error.message.startsWith('This account') ? error.message : 'Shop sign-in failed.');
+    }
+  };
   const restoreCurrentRecognition = () => {
     stopVoiceInput();
     const recognition = recognitionRef.current;
@@ -1019,7 +1099,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     if (!selectedProducts.size || !confirm(`Delete ${selectedProducts.size} products? This cannot be undone.`)) return;
     setBulkDeleting(true);
     try {
-      const response = await fetch('/api/products/bulk-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shopId: shop.id, productIds: [...selectedProducts] }) });
+      const response = await merchantFetch('/api/products/bulk-delete', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ shopId: shop.id, productIds: [...selectedProducts] }) });
       if (!response.ok) throw new Error('Could not delete products. Please try again.');
       setSelectedProducts(new Set()); setManageProducts(false);
       catalogCache.clear(); await fetchCatalog(shop.id);
@@ -1120,7 +1200,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     const cached = catalogCache.get(shopId);
     if (cached) { setCatalog(cached); }
     // Always refresh from server in background to pick up product edits (unit changes, price changes, etc.)
-    const res = await fetch(`/api/products?shopId=${shopId}`);
+    const res = await merchantFetch(`/api/products?shopId=${shopId}`);
     if (res.ok) {
       const data = await res.json();
       catalogCache.set(shopId, data);
@@ -1131,7 +1211,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const fetchBills = async (shopId: string) => {
     try {
       setLoadingBills(true);
-      const res = await fetch(`/api/bills?shopId=${shopId}`);
+      const res = await merchantFetch(`/api/bills?shopId=${shopId}`);
       if (res.ok) {
         const allBills = await res.json();
         const pending = allBills.filter((b: any) => b.orderStatus === 'PENDING');
@@ -1322,7 +1402,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const handlePriceUpdate = async (productId: string, newPrice: number) => {
     if (!productId) return;
     try {
-      await fetch(`/api/products/${productId}`, {
+      await merchantFetch(`/api/products/${productId}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ price: newPrice }),
@@ -1348,28 +1428,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     if (savingBill) return;
     setSavingBill(true);
 
-    // Generate WhatsApp message if customer phone is available
-    if (infoToUse.phone) {
-      // Calculate total amount
-      const totalAmount = cart.reduce((acc, item) => acc + calculateItemTotal(item), 0);
-      
-      // Prepare cart items with calculated totals for message
-      const cartItemsForMessage = cart.map(item => ({
-        ...item,
-        itemTotal: calculateItemTotal(item)
-      }));
-      
-      // Generate the WhatsApp message
-      const whatsappMessage = generateWhatsAppMessage(
-        shop.name || 'Kirana Store',
-        cartItemsForMessage,
-        totalAmount
-      );
-      
-      // Open WhatsApp chat with pre-filled message (as fast as possible)
-      openWhatsAppChat(infoToUse.phone, whatsappMessage);
-    }
-
     const payload = {
       shopId: shop.id,
       items: cart,
@@ -1378,28 +1436,29 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       customerPhone: infoToUse.phone.trim() || null,
     };
 
-    // Keep the entered customer details until the bill has been saved.
-    return fetch('/api/bills', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(payload)
-    }).then(res => {
-      if (res.ok) {
-        setCart([]);
-        setCustomerInfo({ name: '', phone: '', paymentMethod: 'CASH', status: 'PAID' });
-        setMode('PENDING');
-        // Refresh bills to show the new one in the pending tab
-        fetchBills(shop.id);
-        return true;
-      } else {
-        alert('Failed to save bill on server.');
-        return false;
-      }
-    }).catch(err => {
-      console.error("Failed to save bill", err);
-      alert('Network error while saving bill.');
+    try {
+      const result = await saveOrderThenMessage({
+        draft: cart, payload, shopName: shop.name || 'Kirana Store', phone: infoToUse.phone,
+        save: key => merchantFetch('/api/bills', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'Idempotency-Key': key },
+          body: JSON.stringify(payload),
+        }),
+        notify: openWhatsAppChat,
+      });
+      setCart([]);
+      setCustomerInfo({ name: '', phone: '', paymentMethod: 'CASH', status: 'PAID' });
+      setMode('PENDING');
+      if (result.notificationFailed) alert('Order saved. WhatsApp could not open. The shop has your order.');
+      void Promise.resolve().then(() => fetchBills(shop.id)).catch(() => {});
+      return true;
+    } catch (error) {
+      console.error('Failed to save bill', error);
+      alert('Could not confirm the order. Your cart is kept. Retry to check the same order.');
       return false;
-    }).finally(() => setSavingBill(false));
+    } finally {
+      setSavingBill(false);
+    }
   };
 
   // AI & OCR Common Logic
@@ -1447,7 +1506,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       const base64 = await compressImage(file);
       const endpoint = mode === 'OCR' ? '/api/vision/ocr' : '/api/vision/analyze';
 
-      const res = await fetch(endpoint, {
+      const res = await merchantFetch(endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ imageBase64: base64, shopId: shop.id })
@@ -1477,7 +1536,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   };
 
   const confirmReview = () => {
-    if (reviewItems.some(item => item.needsMatchReview)) {
+    if (reviewItems.some(item => item.needsMatchReview || (item.voiceId && !item.productId))) {
       alert('Choose a product for each uncertain item, or remove it before adding the bill.');
       return;
     }
@@ -1511,7 +1570,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
 
       {/* Main Panel — fills full height, voice button floats over the bottom */}
       <div className="flex-1 flex flex-col min-h-0">
-        <VoiceEngineControl voice={voiceEngine} busy={isListening} onRestore={restoreCurrentRecognition} />
+        <VoiceEngineControl voice={voiceEngine} busy={isListening} onConnect={connectVoice} onRestore={restoreCurrentRecognition} />
         <div className="bg-white overflow-hidden flex flex-col flex-1 min-h-0">
           {/* Swipeable slider - 3 panels side by side */}
           <div className="overflow-hidden flex-1" style={{minHeight: 0}}>
@@ -1653,7 +1712,14 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                   <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5" style={{minHeight: 0}}>
                     {reviewItems.map((item, idx) => (
                       <div
-                        key={idx}
+                        key={item.voiceId ?? idx}
+                        onFocusCapture={() => {
+                          const session = recognitionRef.current;
+                          if (!session) return;
+                          stopVoiceInput();
+                          recognitionRef.current = null;
+                          try { session.abort(); } catch {}
+                        }}
                         {...(canCorrectProductByVoice(item) ? holdToSpeak(idx) : {})}
                         tabIndex={canCorrectProductByVoice(item) ? 0 : undefined}
                         aria-label={canCorrectProductByVoice(item) ? `Hold to correct ${item.name}` : undefined}
@@ -1685,9 +1751,12 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                               }
                             </div>
                             <div className="flex-1 min-w-0">
+                              {item.voiceStatus && <small role="status">{item.voiceStatus}
+                                {item.voiceStatus.startsWith('Sign in') && <button type="button" onClick={connectVoice}>Sign in</button>}
+                              </small>}
                               <input
                                 value={hindiMode && item.localName ? item.localName : item.name}
-                                onChange={e => { const n = [...reviewItems]; n[idx].name = e.target.value; setReviewItems(n); }}
+                                onChange={e => { const n = [...reviewItems]; n[idx] = { ...n[idx], name: e.target.value, voiceRevision: undefined, voiceStatus: undefined }; setReviewItems(n); }}
                                 className="font-semibold text-slate-900 w-full bg-transparent border-b border-transparent hover:border-slate-200 focus:border-indigo-400 focus:outline-none text-sm pb-0.5 transition-colors"
                                 placeholder="Product Name"
                               />
@@ -1747,7 +1816,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                             {/* 1st: Rate box — fixed width so it doesn't crowd others */}
                             <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2.5 h-9 w-24 shrink-0">
                               <span className="text-slate-400 text-xs font-medium">₹</span>
-                              <input type="number" className="w-full bg-transparent focus:outline-none text-xs font-bold text-slate-800 min-w-0" value={item.price || item.sellingPrice || 0} onChange={e => { const n = [...reviewItems]; n[idx].price = parseFloat(e.target.value) || 0; setReviewItems(n); }} />
+                              <input type="number" className="w-full bg-transparent focus:outline-none text-xs font-bold text-slate-800 min-w-0" value={item.price || item.sellingPrice || 0} onChange={e => { const n = [...reviewItems]; n[idx] = { ...n[idx], price: parseFloat(e.target.value) || 0, voiceRevision: undefined, voiceStatus: undefined }; setReviewItems(n); }} />
                             </div>
                             {/* 2nd: Total */}
                             <span className="text-xs font-bold text-indigo-600 shrink-0">
@@ -1864,7 +1933,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                                           onClick={() => {
                                             const overrides = buildOverrides(sug);
                                             if (item.aiLabel) { itemOverridesRef.current[item.aiLabel] = overrides; }
-                                            const newItems = [...reviewItems]; newItems[idx] = { ...newItems[idx], ...overrides, suggestions: getSuggestions({ ...newItems[idx], ...overrides }) };
+                                            const newItems = [...reviewItems]; newItems[idx] = { ...newItems[idx], ...overrides, voiceRevision: undefined, voiceStatus: undefined, suggestions: getSuggestions({ ...newItems[idx], ...overrides }) };
                                             setReviewItems(newItems);
                                             setSelectedBrandPerItem(prev => { const n = {...prev}; delete n[idx]; return n; });
                                             setOpenSuggestionIdx(null);
@@ -1915,7 +1984,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                                             const newItems = [...reviewItems];
                                             newItems[idx] = {
                                               ...newItems[idx],
-                                              ...overrides,
+                                              ...overrides, voiceRevision: undefined, voiceStatus: undefined,
                                               suggestions: getSuggestions({ ...newItems[idx], ...overrides })
                                             };
                                             setReviewItems(newItems);
@@ -1983,6 +2052,55 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                       <CheckCircle size={18} />
                       Add {reviewItems.length} item{reviewItems.length !== 1 ? 's' : ''} to Bill
                     </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Top Selling — grid layout */}
+              {catalog.length > 0 && (
+                <div className="shrink-0 pt-4 pb-2 bg-gradient-to-b from-amber-50 via-orange-50/50 to-yellow-50/30 rounded-2xl mx-2 mb-1">
+                  <div className="flex items-center px-4 mb-3">
+                    <h2 className="text-sm font-bold text-slate-900">⚡ Top Selling</h2>
+                  </div>
+
+                  {/* Product grid */}
+                  <div className="grid grid-cols-4 max-w-sm mx-auto gap-2 px-3 pb-3">
+                    {catalog.slice(0, 8).map((p: any) => {
+                      // Match by productId only — unit may differ after qty picker changes it
+                      const cartIdx = cart.findIndex((c: any) => c.productId === p.id);
+                      const cartItem = cartIdx >= 0 ? cart[cartIdx] : null;
+                      const qty = cartItem ? cartItem.quantity : 0;
+                      const cartUnit = cartItem ? cartItem.unit : p.baseUnit;
+                      const isActive = activeSuggestionId === p.id;
+                      const step = Number(p.baseQuantity) > 1 && ['g','ml','kg','l'].includes((cartUnit||'').toLowerCase()) ? Number(p.baseQuantity) : 1;
+                      // Find if any cart item is a suggestion of this product
+                      const sugs = getSuggestions({ productId: p.id, name: p.name, localName: p.localName, category: p.category });
+                      const sugIds = new Set([...sugs.brandVariants, ...sugs.sizeVariants].map((s: any) => s.id));
+                      const sugCartProduct = cart
+                        .map((c: any) => catalog.find((cp: any) => cp.id === c.productId))
+                        .find((cp: any) => cp && sugIds.has(cp.id));
+                      return (
+                        <div
+                          key={p.id}
+                          className={`transition-all duration-200 min-w-0 ${isActive ? 'scale-[0.98]' : ''}`}
+                        >
+                          <ProductCard p={p} qty={qty} mini onEdit={() => setProductEditor({ product: p })}
+                            onAdd={() => addToCart(p)}
+                            onInc={() => updateCartItem(cartIdx, 'quantity', qty + step)}
+                            onDec={() => { cartIdx >= 0 && (qty <= step ? removeFromCart(cartIdx) : updateCartItem(cartIdx, 'quantity', qty - step)); }}
+                            onSuggest={() => setActiveSuggestionId(isActive ? null : p.id)}
+                            suggestedInCart={sugCartProduct || null}
+                            onQtyPicker={() => setCatalogQtyProduct(p)}
+                          />
+                          {/* Active indicator dot */}
+                          {isActive && (
+                            <div className="flex justify-center mt-1">
+                              <div className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               )}
@@ -2180,60 +2298,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                     </div>
 
                   ) : (
-                    /* ── HOME: Top selling + Categories ── */
+                    /* ── HOME: Categories ── */
                     <>
-                      {/* Top Selling — grid layout */}
-                      {catalog.length > 0 && (
-                        <div className="pt-4 pb-2 bg-gradient-to-b from-amber-50 via-orange-50/50 to-yellow-50/30 rounded-2xl mx-2 mb-1">
-                          <div className="flex items-center px-4 mb-3">
-                            <h2 className="text-sm font-bold text-slate-900">⚡ Top Selling</h2>
-                          </div>
-
-                          {/* Product grid */}
-                          <div className="grid grid-cols-3 gap-2 px-3 pb-3">
-                            {catalog.slice(0, 18).map((p: any) => {
-                              // Match by productId only — unit may differ after qty picker changes it
-                              const cartIdx = cart.findIndex((c: any) => c.productId === p.id);
-                              const cartItem = cartIdx >= 0 ? cart[cartIdx] : null;
-                              const qty = cartItem ? cartItem.quantity : 0;
-                              const cartUnit = cartItem ? cartItem.unit : p.baseUnit;
-                              const isActive = activeSuggestionId === p.id;
-                              const step = Number(p.baseQuantity) > 1 && ['g','ml','kg','l'].includes((cartUnit||'').toLowerCase()) ? Number(p.baseQuantity) : 1;
-                              // Find if any cart item is a suggestion of this product
-                              const sugs = getSuggestions({ productId: p.id, name: p.name, localName: p.localName, category: p.category });
-                              const sugIds = new Set([...sugs.brandVariants, ...sugs.sizeVariants].map((s: any) => s.id));
-                              const sugCartProduct = cart
-                                .map((c: any) => catalog.find((cp: any) => cp.id === c.productId))
-                                .find((cp: any) => cp && sugIds.has(cp.id));
-                              return (
-                                <div
-                                  key={p.id}
-                                  className={`transition-all duration-200 scale-[0.93] origin-top ${isActive ? 'scale-[0.98]' : ''}`}
-                                >
-                                  <ProductCard p={p} qty={qty} mini onEdit={() => setProductEditor({ product: p })} selectionMode={manageProducts} selected={selectedProducts.has(p.id)} onSelect={() => { if (!bulkDeleting) toggleManagedProduct(p.id); }}
-                                    onAdd={() => addToCart(p)}
-                                    onInc={() => updateCartItem(cartIdx, 'quantity', qty + step)}
-                                    onDec={() => { cartIdx >= 0 && (qty <= step ? removeFromCart(cartIdx) : updateCartItem(cartIdx, 'quantity', qty - step)); }}
-                                    onSuggest={() => setActiveSuggestionId(isActive ? null : p.id)}
-                                    suggestedInCart={sugCartProduct || null}
-                                    onQtyPicker={() => setCatalogQtyProduct(p)}
-                                  />
-                                  {/* Active indicator dot */}
-                                  {isActive && (
-                                    <div className="flex justify-center mt-1">
-                                      <div className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
-                                    </div>
-                                  )}
-                                </div>
-                              );
-                            })}
-                          </div>
-                        </div>
-                      )}
-
-                      {/* Divider */}
-                      <div className="h-2 bg-slate-100 my-1" />
-
                       {/* Categories grid */}
                       <div className="px-4 pt-4 pb-6 bg-gradient-to-b from-indigo-50 via-violet-50 to-slate-50 rounded-2xl mx-2 mt-1">
                         <h2 className="text-sm font-bold text-slate-900 mb-3">🛒 Shop by Category</h2>
@@ -2293,6 +2359,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         <div role="status"
           className={`${dockStyles.voiceMessage} fixed left-1/2 -translate-x-1/2 z-50 max-w-sm w-[90%] rounded-xl bg-slate-900 px-4 py-3 text-center text-sm text-white shadow-lg`} onClick={() => setVoiceMessage('')}>
           {voiceMessage}
+          {voiceMessage.startsWith('Sign in') && <button type="button" onClick={connectVoice}>Sign in</button>}
         </div>
       )}
       {mode === 'OCR' && (
@@ -2340,7 +2407,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
             const converted = voiceQuantityForProduct(newQty, newUnit, current);
             const packetCount = current.packetCount !== undefined && perPack.unit === converted.unit && perPack.quantity > 0
               ? converted.quantity / perPack.quantity : undefined;
-            n[qtyPickerIdx] = { ...current, quantity: newQty, unit: newUnit, parsedQty: newQty, parsedUnit: newUnit, packetCount, hasExplicitQty: true };
+            n[qtyPickerIdx] = { ...current, voiceRevision: undefined, voiceStatus: undefined, quantity: newQty, unit: newUnit, parsedQty: newQty, parsedUnit: newUnit, packetCount, hasExplicitQty: true };
             setReviewItems(n);
             setQtyPickerIdx(null);
           }}
@@ -2881,7 +2948,7 @@ function ProductCard({ p, qty, mini = false, onAdd, onInc, onDec, onSuggest, sug
     <div
       onClick={selectionMode ? onSelect : inCart ? onInc : handlePress}
       className={`relative bg-white border rounded-2xl overflow-hidden shadow-sm transition-all select-none ${
-        mini ? 'flex-shrink-0 w-28' : ''
+        mini ? 'w-full min-w-0' : ''
       } ${(selectionMode ? selected : inCart) ? 'border-indigo-400 shadow-indigo-100' : 'border-slate-200'}`}
     >
       {/* Image area — tappable: adds when not in cart, increments when in cart */}
@@ -2890,7 +2957,7 @@ function ProductCard({ p, qty, mini = false, onAdd, onInc, onDec, onSuggest, sug
         style={{ paddingBottom: '100%' }}
       >
         <button aria-label={`${selectionMode ? selected ? 'Deselect' : 'Select' : 'Add to bill:'} ${pName(p.name, p.localName)}`} aria-pressed={selectionMode ? selected : undefined} onClick={e => { e.stopPropagation(); selectionMode ? onSelect?.() : inCart ? onInc() : handlePress(); }} className="absolute inset-0 z-[1] focus-visible:outline-2 focus-visible:outline-indigo-500">
-          <span className={`absolute bottom-1.5 right-1.5 rounded-full border-2 border-indigo-600 bg-white text-indigo-600 shadow-md font-black ${mini ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs'}`}>{selectionMode ? selected ? '✓ Selected' : 'Select' : '+ Add'}</span>
+          <span hidden={mini && inCart} className={`absolute bottom-1.5 right-1.5 rounded-full border-2 border-indigo-600 bg-white text-indigo-600 shadow-md font-black ${mini ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs'}`}>{selectionMode ? selected ? '✓ Selected' : 'Select' : '+ Add'}</span>
         </button>
         {/* Product image */}
         {p.imageUrl
@@ -2926,7 +2993,7 @@ function ProductCard({ p, qty, mini = false, onAdd, onInc, onDec, onSuggest, sug
         {inCart && !selectionMode && (
           /* Qty stepper pill — bottom-right corner, bigger when in cart */
           <div
-            className="absolute bottom-10 right-1.5 z-[2] flex items-center bg-indigo-600 rounded-full shadow-lg overflow-hidden scale-110 origin-bottom-right"
+            className={`absolute z-[2] flex items-center bg-indigo-600 rounded-full shadow-lg overflow-hidden ${mini ? 'bottom-1 inset-x-0.5 justify-between' : 'bottom-10 right-1.5 scale-110 origin-bottom-right'}`}
             onClick={e => e.stopPropagation()}
           >
             <button

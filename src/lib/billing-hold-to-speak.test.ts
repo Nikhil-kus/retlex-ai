@@ -1,3 +1,4 @@
+import { startAutomaticReview } from './automatic-review';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { readFileSync } from 'node:fs';
@@ -41,7 +42,14 @@ function setup() {
     currentBreathRef: { current: '' }, matchCacheRef: { current: new Map() },
     voiceMatcherRef: { current: createVoiceProductMatcher([{ id: 'lux', name: 'Lux Soap', price: 20, baseUnit: 'pc' }]) },
     _isDebug: false, parseVoiceItems, voiceQuantityForProduct, canCorrectProductByVoice, normalizeVoiceName,
-    shop: null, openSuggestionIdxRef: { current: null },
+    initialShop: { id: 'test' }, pendingRequests: { current: new Set() }, automaticRef: { current: null }, voicePrefsCache: { get: () => null },
+    startAutomaticReview: (...args: Parameters<typeof startAutomaticReview>) => {
+      const review = startAutomaticReview(args[0], args[1], args[2], args[3], args[4], {
+        initialized: Promise.resolve(), audio: Promise.resolve(null), stop() {}, abort() {},
+        track: () => undefined, markStart() {}, takeClip: () => audio,
+      });
+      return { ...review, start: (begin: () => void) => begin() };
+    }, correctionHeaders: async () => ({ "Content-Type": "audio/wav" }), catalog: [], shop: { id: "test" }, openSuggestionIdxRef: { current: null },
     getSuggestions: () => ({ brandVariants: [], sizeVariants: [] }),
     useEffect: (effect: () => () => void) => { scope.cleanup = effect(); },
   };
@@ -78,6 +86,7 @@ function setup() {
     uploads.push(options);
     return Response.json({ transcript: 'lux soap' });
   };
+  scope.merchantFetch = (url: string, options?: RequestInit) => scope.fetch(url, options);
   // Use the production merger, including overlap detection, rather than a join stub.
   scope.mergeOverlappingStrings = new Function('scope', `with(scope) {
     ${compile('const getLevenshteinDistance =', 'export default function BillingPage(')}
@@ -470,4 +479,122 @@ test('saved defaults are consulted after recognition and do not change the trans
   assert.equal(h.scope.setFinalTranscriptValue, 'गुड़ आधा किलो');
   assert.equal(h.scope.reviewItems[0].productId, 'gud');
   assert.ok(lookedUp.length > 0);
+});
+
+test('seven retail orders retain catalog identity, count and unit with zero provider uploads', async () => {
+  for (const [phrase, name, quantity, unit] of [
+    ['Ek kilo chhole', 'Chhole', 1, 'kg'], ['Paanch kilo jeera', 'Jeera', 5, 'kg'],
+    ['Do packet sabudana', 'Sabudana', 2, 'pc'], ['Aadha kilo ajwain', 'Ajwain', 0.5, 'kg'],
+    ['Ek packet hing', 'Hing', 1, 'pc'], ['Do kilo poha', 'Poha', 2, 'kg'], ['Ek kilo besan', 'Besan', 1, 'kg'],
+  ] as const) {
+    const h = setup();
+    h.scope.voiceMatcherRef.current = createVoiceProductMatcher([{ id: name, name, baseUnit: unit, price: 10 }]);
+    h.main.onPointerDown(h.pointer());
+    const rec = h.scope.recognitionRef.current;
+    rec.onspeechstart();
+    h.speak(phrase);
+    rec.onspeechend();
+    h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
+    await h.settled();
+    const card = h.scope.reviewItems.at(-1);
+    assert.deepEqual([card.productId, card.quantity, card.unit], [name, quantity, unit], phrase);
+    assert.equal(h.uploads.length, 0);
+  }
+});
+
+test('one original clip recovers one card, including repeated final notifications', async () => {
+  const h = setup();
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  rec.onspeechstart(); h.speak('zorbax'); h.speak('zorbax'); rec.onspeechend();
+  const id = h.scope.reviewItems.at(-1).voiceId;
+  h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend(); rec.onend();
+  await h.settled();
+  assert.equal(h.uploads.length, 1);
+  assert.deepEqual(h.scope.reviewItems.map((i: import('firebase/firestore').DocumentData) => i.productId), ['existing', null, 'lux']);
+  assert.equal(h.scope.reviewItems.at(-1).voiceId, id);
+});
+
+test('manual changes and deletion win while original audio is being transcribed', async () => {
+  for (const remove of [false, true]) {
+    const h = setup();
+    const reply = Promise.withResolvers<Response>();
+    h.scope.fetch = () => reply.promise;
+    h.main.onPointerDown(h.pointer());
+    const rec = h.scope.recognitionRef.current;
+    rec.onspeechstart(); h.speak('zorbax'); rec.onspeechend();
+    h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend(); await h.settled();
+    if (remove) h.scope.reviewItems.pop();
+    else Object.assign(h.scope.reviewItems.at(-1), { name: 'Manual choice', voiceRevision: undefined });
+    reply.resolve(Response.json({ transcript: 'lux soap' })); await h.settled();
+    assert.equal(h.scope.reviewItems.length, remove ? 2 : 3);
+    if (!remove) assert.equal(h.scope.reviewItems.at(-1).name, 'Manual choice');
+  }
+});
+
+test('speech boundary without Web Speech text produces an individually recoverable pending card', async () => {
+  const h = setup();
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  rec.onspeechstart(); rec.onspeechend();
+  h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
+  await h.settled();
+  assert.equal(h.uploads.length, 1);
+  assert.equal(h.scope.reviewItems.at(-1).productId, 'lux');
+});
+
+test('low browser confidence gates a catalog hit and leaves uncertainty visible after network failure', async () => {
+  const h = setup();
+  let calls = 0;
+  h.scope.fetch = async () => { calls++; throw new Error('offline'); };
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  rec.onspeechstart();
+  rec.onresult({ results: [{ 0: { transcript: 'lux soap', confidence: 0.21 }, isFinal: true }] });
+  rec.onspeechend();
+  h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend(); await h.settled();
+  const card = h.scope.reviewItems.at(-1);
+  assert.equal(calls, 1);
+  assert.equal(card.productId, null);
+  assert.equal(card.needsMatchReview, true);
+  assert.match(card.voiceStatus, /Could not identify/);
+});
+
+test('continuous speech sends only the unresolved interval and keeps the direct product and quantity', async () => {
+  const h = setup();
+  h.scope.reviewItems = [];
+  h.scope.voiceMatcherRef.current = createVoiceProductMatcher([
+    { id: 'jeera', name: 'Jeera', baseUnit: 'kg', price: 10 },
+    { id: 'besan', name: 'Besan', baseUnit: 'kg', price: 10 },
+  ]);
+  h.scope.fetch = async (_path: string, options: RequestInit) => {
+    h.uploads.push(options);
+    return Response.json({ transcript: 'ek kilo besan' });
+  };
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  rec.onspeechstart(); h.speak('do kilo jeera'); rec.onspeechend();
+  rec.onspeechstart();
+  rec.onresult({ results: ['do kilo jeera', 'ek kilo zorbax'].map(transcript => ({ 0: { transcript }, isFinal: true })) });
+  rec.onspeechend(); h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
+  await h.settled();
+  assert.equal(h.uploads.length, 1, JSON.stringify(h.scope.reviewItems.map((c: import('firebase/firestore').DocumentData) => [c.sourceRawText,c.spokenWord,c.parsedQty,c.parsedUnit])));
+  assert.deepEqual(h.scope.reviewItems.map((c: import('firebase/firestore').DocumentData) => [c.productId, c.quantity]), [['jeera', 2], ['besan', 1]]);
+});
+
+test('a single clip containing two unknowns uses distinct quantities to reconcile reordered Gnani results', async () => {
+  const h = setup();
+  h.scope.reviewItems = [];
+  h.scope.voiceMatcherRef.current = createVoiceProductMatcher([
+    { id: 'jeera', name: 'Jeera', baseUnit: 'kg', price: 10 },
+    { id: 'besan', name: 'Besan', baseUnit: 'kg', price: 10 },
+  ]);
+  let calls = 0;
+  h.scope.fetch = async () => { calls++; return Response.json({ transcript: 'ek kilo besan aur do kilo jeera' }); };
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  rec.onspeechstart(); h.speak('do kilo zorbax aur ek kilo quux'); rec.onspeechend();
+  h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend(); await h.settled();
+  assert.equal(calls, 1);
+  assert.deepEqual(h.scope.reviewItems.map((c: import('firebase/firestore').DocumentData) => [c.productId, c.quantity]), [['jeera', 2], ['besan', 1]]);
 });

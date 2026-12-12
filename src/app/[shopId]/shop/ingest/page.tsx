@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 /**
  * /[shopId]/shop/ingest
@@ -111,7 +112,7 @@ export default function IngestPage() {
         // Compress image to base64
         const base64 = await fileToBase64(job.file);
 
-        const res = await fetch('/api/products/ingest', {
+        const res = await merchantFetch('/api/products/ingest', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ imageBase64: base64, shopId }),
@@ -181,7 +182,7 @@ export default function IngestPage() {
 
     setPhase('saving');
 
-    const res = await fetch('/api/products/ingest/confirm', {
+    const res = await merchantFetch('/api/products/ingest/confirm', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ shopId, products: toSave }),

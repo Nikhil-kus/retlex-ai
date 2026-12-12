@@ -16,6 +16,8 @@ import { usePathname, useRouter } from 'next/navigation';
 import { useEffect } from 'react';
 import { ShopProvider, useShop } from '@/lib/shop-context';
 import ShopSidebar from '@/components/ShopSidebar';
+import { isRefreshedShopRoute, ShopWorkspaceNavigation } from '@/components/ShopWorkspaceNavigation';
+import styles from '@/components/ShopWorkspaceNavigation.module.css';
 
 interface Props {
   shopId: string;
@@ -31,22 +33,38 @@ function SetupGate({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     if (needsSetup) router.replace(`/${shopId}/shop/catalog-setup`);
   }, [needsSetup, shopId, router]);
-  if (ownerPage && (loading || needsSetup)) return <div className="p-8 text-sm text-slate-500">Loading your shop…</div>;
+  const refreshedRoute = isRefreshedShopRoute(pathname, shopId);
+  const hasCurrentShop = refreshedRoute && shop?.id === shopId;
+  if (ownerPage && ((loading && !hasCurrentShop) || needsSetup)) {
+    return <div className="p-8 text-sm text-slate-500" role={refreshedRoute ? 'status' : undefined}>Loading your shop…</div>;
+  }
   return children;
 }
 
 export default function ShopLayoutClient({ shopId, children }: Props) {
   const pathname = usePathname();
 
+  if (pathname.startsWith('/' + shopId + '/customer')) return <main className="flex-1 overflow-y-auto h-full">{children}</main>;
   // Worker page is a standalone full-screen view — no owner sidebar
   const isWorkerPage = pathname === `/${shopId}/worker`;
 
   return (
     <ShopProvider shopId={shopId}>
-      {!isWorkerPage && <ShopSidebar shopId={shopId} />}
-      <main className="flex-1 overflow-y-auto h-full">
-        <SetupGate>{children}</SetupGate>
-      </main>
+      {isRefreshedShopRoute(pathname, shopId) ? (
+        <div className={styles.workspace}>
+          <ShopWorkspaceNavigation shopId={shopId} pathname={pathname} />
+          <main className={styles.main}>
+            <SetupGate>{children}</SetupGate>
+          </main>
+        </div>
+      ) : (
+        <>
+          {!isWorkerPage && <ShopSidebar shopId={shopId} />}
+          <main className="flex-1 overflow-y-auto h-full">
+            <SetupGate>{children}</SetupGate>
+          </main>
+        </>
+      )}
     </ShopProvider>
   );
 }

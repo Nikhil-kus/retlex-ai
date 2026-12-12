@@ -1,14 +1,15 @@
-import { collection, getDocs, query, where } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+
+import { serverDb } from '@/lib/server-db';
 export const dynamic = 'force-dynamic';
 import { Store } from 'lucide-react';
 import { getBillLabel } from '@/lib/bill-utils';
 import CustomerQRClient from './CustomerQRClient';
 
 export default async function CustomerQRPage({ params }: { params: Promise<{ shopId: string }> }) {
+  const db = await serverDb();
   const { shopId } = await params;
-  const shopQuery = query(collection(db, "shops"), where("qrCodeId", "==", shopId));
-  const shopSnapshot = await getDocs(shopQuery);
+  const shopQuery = db.collection("shops").where("qrCodeId", "==", shopId);
+  const shopSnapshot = await shopQuery.get();
   const shop = shopSnapshot.empty ? null : { id: shopSnapshot.docs[0].id, ...shopSnapshot.docs[0].data() } as any;
 
   if (!shop) {
@@ -21,30 +22,11 @@ export default async function CustomerQRPage({ params }: { params: Promise<{ sho
     );
   }
 
-  // Fetch last 5 bills for this shop, sorted newest first
-  const billsQuery = query(collection(db, "bills"), where("shopId", "==", shop.id));
-  const billsSnapshot = await getDocs(billsQuery);
-
-  const recentBills = billsSnapshot.docs
-    .map(doc => {
-      const data = doc.data();
-      return {
-        id: doc.id,
-        ...data,
-        date: data.createdAt
-          ? new Date(data.createdAt).toISOString()
-          : data.date
-          ? new Date(data.date).toISOString()
-          : new Date(0).toISOString(),
-        items: data.items || [],
-      } as any;
-    })
-    .sort((a, b) => new Date(b.date).getTime() - new Date(a.date).getTime())
-    .slice(0, 5);
+  const recentBills: never[] = [];
 
   return (
     <CustomerQRClient
-      shop={shop}
+      shop={{ id: shop.id, name: shop.name, address: shop.address || '' }}
       recentBills={recentBills}
       shopId={shop.id}
     />

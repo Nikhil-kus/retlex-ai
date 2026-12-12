@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
@@ -11,7 +12,7 @@ export default function UnpaidBillsPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch('/api/shop')
+    merchantFetch('/api/shop')
       .then(r => r.json())
       .then(data => {
         setShop(data);
@@ -20,7 +21,7 @@ export default function UnpaidBillsPage() {
   }, []);
 
   const fetchBills = async (shopId: string) => {
-    const res = await fetch(`/api/bills?shopId=${shopId}`);
+    const res = await merchantFetch(`/api/bills?shopId=${shopId}`);
     if (res.ok) {
       const allBills = await res.json();
       setBills(allBills.filter((b: any) => b.status === 'UNPAID'));
@@ -30,7 +31,7 @@ export default function UnpaidBillsPage() {
 
   const markAsPaid = async (id: string) => {
     if (!confirm('Mark this bill as paid?')) return;
-    await fetch(`/api/bills/${id}`, {
+    await merchantFetch(`/api/bills/${id}`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ status: 'PAID' })

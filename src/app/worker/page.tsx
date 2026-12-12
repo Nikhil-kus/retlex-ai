@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 import { useState, useEffect } from 'react';
 import { CheckCircle, Clock, X, Check, Package } from 'lucide-react';
@@ -30,7 +31,7 @@ export default function WorkerPage() {
           cachedCatalog.forEach((p: any) => { if (p.id && p.imageUrl) map[p.id] = p.imageUrl; });
           setCatalog(map);
         } else {
-          fetch(`/api/products?shopId=${data.id}`)
+          merchantFetch(`/api/products?shopId=${data.id}`)
             .then(r => r.json())
             .then((products: any[]) => {
               catalogCache.set(data.id, products);
@@ -47,7 +48,7 @@ export default function WorkerPage() {
       loadShop(cachedShop);
       return;
     }
-    fetch('/api/shop')
+    merchantFetch('/api/shop')
       .then(r => r.json())
       .then(data => {
         if (data?.id) shopCache.set(data);
@@ -68,7 +69,7 @@ export default function WorkerPage() {
 
   const fetchPendingBills = async (shopId: string) => {
     try {
-      const res = await fetch(`/api/bills?shopId=${shopId}`);
+      const res = await merchantFetch(`/api/bills?shopId=${shopId}`);
       if (res.ok) {
         const allBills = await res.json();
         // Filter only PENDING bills
@@ -84,7 +85,7 @@ export default function WorkerPage() {
   const handleMarkDone = async (billId: string) => {
     setUpdatingId(billId);
     try {
-      const res = await fetch(`/api/bills/${billId}`, {
+      const res = await merchantFetch(`/api/bills/${billId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderStatus: 'COMPLETED' })

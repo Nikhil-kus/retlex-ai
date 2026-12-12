@@ -1,9 +1,9 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  typescript: {
-    ignoreBuildErrors: true,
-  },
+  distDir: ".next-retlex",
+  experimental: { cpus: 1, webpackBuildWorker: false },
+  webpack(config) { config.parallelism = 1; return config; },
 
   images: {
     remotePatterns: [

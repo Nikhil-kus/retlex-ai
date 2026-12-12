@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 /**
  * Root page — smart entry point.
@@ -41,9 +42,10 @@ export default function RootPage() {
       try {
         const lastId = localStorage.getItem('lastShopId');
         if (lastId) {
-          const res = await fetch(`/api/shops/${encodeURIComponent(lastId)}`);
+          const res = await merchantFetch(`/api/shops/${encodeURIComponent(lastId)}`);
           if (res.ok) {
-            router.replace(shopEntryPath(await res.json()));
+            const saved = await res.json();
+            router.replace(new URLSearchParams(window.location.search).get('open') === 'analytics' ? '/' + saved.id + '/analytics' : shopEntryPath(saved));
             return;
           }
           if (res.status === 404) localStorage.removeItem('lastShopId');
@@ -51,6 +53,11 @@ export default function RootPage() {
         }
       } catch { setError('Unable to load your saved shop. Please check your connection.'); }
 
+      const owned = await merchantFetch('/api/shops');
+      if (owned.ok) {
+        const [shop] = await owned.json();
+        if (shop) { router.replace(new URLSearchParams(window.location.search).get('open') === 'analytics' ? '/' + shop.id + '/analytics' : shopEntryPath(shop)); return; }
+      }
       // 3. No shop — show create form
       setChecking(false);
       setShowCreate(true);
@@ -68,7 +75,7 @@ export default function RootPage() {
     }
     setCreating(true);
     try {
-      const res = await fetch('/api/shops', {
+      const res = await merchantFetch('/api/shops', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ...form, shopType }),

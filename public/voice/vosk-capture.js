@@ -1,9 +1,9 @@
 /* AudioContext resamples the microphone to 16 kHz before this worklet.
  * Transfer mono Float32 audio in batches; never play microphone audio back. */
 class VoskCapture extends AudioWorkletProcessor {
-  constructor() {
+  constructor(options) {
     super();
-    this.buffer = new Float32Array(2048);
+    this.buffer = new Float32Array(options?.processorOptions?.shortBlocks ? 256 : 2048);
     this.used = 0;
     this.stopped = false;
     this.port.onmessage = event => {

@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 /**
  * WorkerPageContent
@@ -120,7 +121,7 @@ export default function WorkerPageContent({ shop, shopId }: Props) {
     if (cached) {
       buildMap(cached);
     } else {
-      fetch(`/api/products?shopId=${shopId}`)
+      merchantFetch(`/api/products?shopId=${shopId}`)
         .then(r => r.json())
         .then((products: any[]) => {
           if (!Array.isArray(products)) return;
@@ -135,7 +136,7 @@ export default function WorkerPageContent({ shop, shopId }: Props) {
   // Auto-refresh every 2 seconds
   const fetchPendingBills = async () => {
     try {
-      const res = await fetch(`/api/bills?shopId=${shopId}`);
+      const res = await merchantFetch(`/api/bills?shopId=${shopId}`);
       if (res.ok) {
         const allBills = await res.json();
         setBills(allBills.filter((b: any) => b.orderStatus === 'PENDING'));
@@ -152,7 +153,7 @@ export default function WorkerPageContent({ shop, shopId }: Props) {
   const handleMarkDone = async (billId: string) => {
     setUpdatingId(billId);
     try {
-      const res = await fetch(`/api/bills/${billId}`, {
+      const res = await merchantFetch(`/api/bills/${billId}`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ orderStatus: 'COMPLETED' }),
@@ -223,7 +224,7 @@ export default function WorkerPageContent({ shop, shopId }: Props) {
     locationTimers.current[productId] = setTimeout(async () => {
       setSavingLocation(prev => ({ ...prev, [productId]: true }));
       try {
-        const res = await fetch(`/api/products/${productId}`, {
+        const res = await merchantFetch(`/api/products/${productId}`, {
           method: 'PATCH',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ shopId, location: value.trim() }),

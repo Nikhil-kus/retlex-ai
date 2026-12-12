@@ -1,7 +1,7 @@
 'use client';
 
-import { useEffect, useId, useRef, useState, type ButtonHTMLAttributes } from 'react';
-import { Mic } from 'lucide-react';
+import { useId, type ButtonHTMLAttributes } from 'react';
+import { LoaderCircle, Mic } from 'lucide-react';
 import styles from './BillingCatVoice.module.css';
 
 type HoldControls = Pick<ButtonHTMLAttributes<HTMLButtonElement>,
@@ -13,70 +13,45 @@ type HoldControls = Pick<ButtonHTMLAttributes<HTMLButtonElement>,
 type Props = {
   controls: HoldControls;
   isListening: boolean;
+  isProcessing?: boolean;
   hindiMode: boolean;
   className?: string;
 };
 
-export default function BillingCatVoice({ controls, isListening, hindiMode, className }: Props) {
-  const [isBooped, setIsBooped] = useState(false);
-  const reactionTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const labelId = useId();
-
-  useEffect(() => () => {
-    if (reactionTimer.current !== null) clearTimeout(reactionTimer.current);
-  }, []);
-
-  const boopNose = () => {
-    if (reactionTimer.current !== null) clearTimeout(reactionTimer.current);
-    setIsBooped(true);
-    reactionTimer.current = setTimeout(() => {
-      setIsBooped(false);
-      reactionTimer.current = null;
-    }, 1000);
-  };
+export default function BillingCatVoice({ controls, isListening, isProcessing, hindiMode, className }: Props) {
+  const hintId = useId();
+  const state = isListening ? 'listening' : isProcessing ? 'processing' : 'idle';
+  const title = isListening
+    ? (hindiMode ? 'सुन रहे हैं…' : 'Listening…')
+    : isProcessing
+      ? (hindiMode ? 'ऑर्डर प्रोसेस हो रहा है…' : 'Processing order…')
+      : (hindiMode ? 'दबाकर बोलें' : 'Hold to speak');
+  const hint = isListening
+    ? (hindiMode ? 'पूरा करने के लिए छोड़ें' : 'Release to finish')
+    : isProcessing
+      ? (hindiMode ? 'आवाज़ से प्रोडक्ट पहचान रहे हैं' : 'Matching spoken products')
+      : (hindiMode ? 'बटन या Space / Enter दबाकर रखें' : 'Hold button or Space / Enter');
 
   return (
-    <div
-      className={`${styles.mascot} ${className ?? ''}`}
-      data-reaction={isBooped ? 'true' : undefined}
-      data-listening={isListening ? 'true' : undefined}
-    >
-      <div className={styles.portrait} aria-hidden="true">
-        <div className={`${styles.face} ${styles.happy}`} />
-        <div className={`${styles.face} ${styles.grumpy}`} />
-      </div>
+    <div className={`${styles.control} ${className ?? ''}`} data-state={state}>
       <button
         {...controls}
         type="button"
         aria-label={hindiMode ? 'ऑर्डर बोलने के लिए दबाए रखें। रोकने के लिए छोड़ें।' : 'Hold to speak order. Release to stop.'}
-        aria-describedby={labelId}
+        aria-describedby={hintId}
         aria-pressed={isListening}
-        className={styles.nose}
-        onPointerDown={(event) => {
-          if (event.isPrimary && event.button === 0) boopNose();
-          controls.onPointerDown?.(event);
-        }}
-        onKeyDown={(event) => {
-          if (event.target === event.currentTarget && !event.repeat && [' ', 'Enter'].includes(event.key)) boopNose();
-          controls.onKeyDown?.(event);
-        }}
+        className={styles.button}
       >
-        <span className={styles.noseSurface} aria-hidden="true">
-          <Mic className={styles.mic} size={20} strokeWidth={1.9} />
-        </span>
+        {state === 'processing'
+          ? <LoaderCircle className={styles.spinner} size={28} strokeWidth={2} aria-hidden="true" />
+          : <Mic size={28} strokeWidth={2} aria-hidden="true" />}
       </button>
-      <div id={labelId} className={styles.caption}>
-        <span className={styles.captionTitle}>
-          {isListening && <span className={styles.statusDot} aria-hidden="true" />}
-          {isListening
-            ? (hindiMode ? 'छोड़कर पूरा करें' : 'Release to finish')
-            : (hindiMode ? 'दबाकर बोलें' : 'Hold to speak')}
+      <div className={styles.caption} role="status" aria-live="polite" aria-atomic="true">
+        <span className={styles.title}>
+          {isListening && <span className={styles.dot} aria-hidden="true" />}
+          {title}
         </span>
-        <span className={styles.captionHint}>
-          {isListening
-            ? (hindiMode ? 'मैं सुन रही हूँ…' : 'I’m listening…')
-            : (hindiMode ? 'मेरी नाक दबाकर रखें' : 'Press and hold my nose')}
-        </span>
+        <span id={hintId} className={styles.hint}>{hint}</span>
       </div>
     </div>
   );

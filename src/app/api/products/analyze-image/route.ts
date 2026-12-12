@@ -1,8 +1,11 @@
+import { authorize } from '@/lib/shop-authorization';
 import { NextResponse } from 'next/server';
 
 export async function POST(request: Request) {
   try {
     const { imageBase64 } = await request.json();
+    const access = await authorize(request, undefined);
+    if (access instanceof Response) return access;
     if (!imageBase64) return NextResponse.json({ error: 'No image provided' }, { status: 400 });
 
     const apiKey = process.env.GEMINI_API_KEY;

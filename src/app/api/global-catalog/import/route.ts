@@ -1,3 +1,4 @@
+import { authorize } from '@/lib/shop-authorization';
 /**
  * /api/global-catalog/import
  * ─────────────────────────────────────────────────────────────────────────────
@@ -16,14 +17,17 @@
  */
 
 import { NextResponse } from 'next/server';
-import { collection, getDoc, doc, query, where, getDocs, writeBatch } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+
+import { serverDb } from '@/lib/server-db';
 import { getShopType } from '@/lib/shop-types';
 import { prepareCatalogImport } from '@/lib/catalog-import';
 
 export async function POST(request: Request) {
   try {
     const body = await request.json();
+    const access = await authorize(request, body.shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
     const { shopId, products } = body;
 
     if (typeof shopId !== 'string' || !shopId || !products || !Array.isArray(products) || products.length === 0 || products.length > 2000) {
@@ -33,28 +37,28 @@ export async function POST(request: Request) {
       );
     }
 
+    if (products.some((item: { shopId?: string }) => item.shopId !== undefined && item.shopId !== shopId))
+      return NextResponse.json({ error: 'Mixed shop request' }, { status: 403 });
     // Verify shop exists
-    const shopDoc = await getDoc(doc(db, 'shops', shopId));
-    if (!shopDoc.exists()) {
+    const shopDoc = await db.collection('shops').doc(shopId).get();
+    if (!shopDoc.exists) {
       return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
     }
 
     // Validate the entire request before writing any product.
     let prepared;
-    try { prepared = products.map(product => prepareCatalogImport(product, getShopType(shopDoc.data()))); }
+    try { prepared = products.map(product => prepareCatalogImport(product, getShopType(shopDoc.data()!))); }
     catch (error) { return NextResponse.json({ error: error instanceof Error ? error.message : 'Invalid products' }, { status: 400 }); }
 
     // Fetch existing shop products to avoid duplicates
-    const existingSnap = await getDocs(
-      query(collection(db, 'products'), where('shopId', '==', shopId))
-    );
+    const existingSnap = await db.collection('products').where('shopId', '==', shopId).get();
     const existingNames = new Set(
       existingSnap.docs.map(d => (d.data().name || '').toLowerCase().trim())
     );
 
     let imported = 0;
     let skipped = 0;
-    let batch = writeBatch(db);
+    let batch = db.batch();
     let pending = 0;
 
     for (const product of prepared) {
@@ -64,12 +68,12 @@ export async function POST(request: Request) {
       // Skip if already exists in this shop
       if (existingNames.has(nameLower)) { skipped++; continue; }
 
-      batch.set(doc(collection(db, 'products')), {
+      batch.set(db.collection('products').doc(), {
         ...product,
         shopId,  // bind to the importing shop — fully independent copy
       });
       pending++;
-      if (pending === 400) { await batch.commit(); batch = writeBatch(db); pending = 0; }
+      if (pending === 400) { await batch.commit(); batch = db.batch(); pending = 0; }
 
       existingNames.add(nameLower);
       imported++;

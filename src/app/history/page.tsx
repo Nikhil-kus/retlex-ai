@@ -1,4 +1,5 @@
 'use client';
+import { authenticatedFetch as merchantFetch } from '@/lib/authenticated-fetch';
 
 import { useState, useEffect } from 'react';
 import Link from 'next/link';
@@ -14,7 +15,7 @@ export default function HistoryPage() {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    fetch('/api/shop')
+    merchantFetch('/api/shop')
       .then(r => r.json())
       .then(data => {
         setShop(data);
@@ -23,7 +24,7 @@ export default function HistoryPage() {
   }, []);
 
   const fetchBills = async (shopId: string) => {
-    const res = await fetch(`/api/bills?shopId=${shopId}`);
+    const res = await merchantFetch(`/api/bills?shopId=${shopId}`);
     if (res.ok) {
       setBills(await res.json());
     }

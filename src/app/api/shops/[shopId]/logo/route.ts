@@ -1,3 +1,4 @@
+import { authorize } from '@/lib/shop-authorization';
 /**
  * POST /api/shops/[shopId]/logo
  * ─────────────────────────────────────────────────────────────────────────────
@@ -14,8 +15,8 @@
  */
 
 import { NextResponse } from 'next/server';
-import { doc, getDoc, updateDoc } from 'firebase/firestore';
-import { db } from '@/lib/firebase';
+
+import { serverDb } from '@/lib/server-db';
 
 type Params = { params: Promise<{ shopId: string }> };
 
@@ -27,6 +28,9 @@ export async function POST(request: Request, { params }: Params) {
     }
 
     const { imageBase64 } = await request.json();
+    const access = await authorize(request, (await params).shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
     if (!imageBase64 || typeof imageBase64 !== 'string') {
       return NextResponse.json({ error: 'imageBase64 is required' }, { status: 400 });
     }
@@ -44,12 +48,12 @@ export async function POST(request: Request, { params }: Params) {
       );
     }
 
-    const shopDoc = await getDoc(doc(db, 'shops', shopId));
-    if (!shopDoc.exists()) {
+    const shopDoc = await db.collection('shops').doc(shopId).get();
+    if (!shopDoc.exists) {
       return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
     }
 
-    await updateDoc(doc(db, 'shops', shopId), { logoUrl: imageBase64 });
+    await db.collection('shops').doc(shopId).update({ logoUrl: imageBase64 });
 
     return NextResponse.json({ logoUrl: imageBase64 });
   } catch (error: any) {
@@ -64,17 +68,20 @@ export async function POST(request: Request, { params }: Params) {
 
 export async function DELETE(_req: Request, { params }: Params) {
   try {
+    const access = await authorize(_req, (await params).shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
     const { shopId } = await params;
     if (!shopId) {
       return NextResponse.json({ error: 'Shop ID required' }, { status: 400 });
     }
 
-    const shopDoc = await getDoc(doc(db, 'shops', shopId));
-    if (!shopDoc.exists()) {
+    const shopDoc = await db.collection('shops').doc(shopId).get();
+    if (!shopDoc.exists) {
       return NextResponse.json({ error: 'Shop not found' }, { status: 404 });
     }
 
-    await updateDoc(doc(db, 'shops', shopId), { logoUrl: null });
+    await db.collection('shops').doc(shopId).update({ logoUrl: null });
 
     return NextResponse.json({ success: true });
   } catch (error: any) {

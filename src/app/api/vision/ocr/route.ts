@@ -1,15 +1,19 @@
+import { authorize } from '@/lib/shop-authorization';
 import Fuse from 'fuse.js';
 import { NextResponse } from 'next/server';
-import { collection, getDocs, getDoc, doc, query, where } from "firebase/firestore";
-import { db } from "@/lib/firebase";
+
+import { serverDb } from '@/lib/server-db';
 
 export async function POST(request: Request) {
   try {
     const { imageBase64, shopId } = await request.json();
+    const access = await authorize(request, shopId);
+    if (access instanceof Response) return access;
+    const db = await serverDb();
     if (!imageBase64 || !shopId) return NextResponse.json({ error: 'Missing image or shopId' }, { status: 400 });
 
-    const shopDoc = await getDoc(doc(db, "shops", shopId));
-    const shop = shopDoc.exists() ? { id: shopDoc.id, ...shopDoc.data() } : null;
+    const shopDoc = await db.collection("shops").doc(shopId).get();
+    const shop = shopDoc.exists ? { id: shopDoc.id, ...shopDoc.data() } : null;
 
     const geminiApiKey = process.env.GEMINI_API_KEY;
     if (!geminiApiKey) {
@@ -20,8 +24,8 @@ export async function POST(request: Request) {
     const cleanBase64 = imageBase64.replace(/^data:image\/[a-z]+;base64,/, '');
 
     // Fetch catalog early to construct AI prompt
-    const q = query(collection(db, "products"), where("shopId", "==", shopId));
-    const querySnapshot = await getDocs(q);
+    const q = db.collection("products").where("shopId", "==", shopId);
+    const querySnapshot = await q.get();
     const catalog = querySnapshot.docs.map(doc => ({ id: doc.id, ...doc.data() }));
     const catalogNames = catalog.map((c: any) => c.name);
 
