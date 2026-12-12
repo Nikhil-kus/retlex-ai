@@ -1,7 +1,7 @@
 import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
-  distDir: ".next-retlex",
+  distDir: process.platform === "win32" ? ".next-retlex" : ".next",
   experimental: { cpus: 1, webpackBuildWorker: false },
   webpack(config) { config.parallelism = 1; return config; },
 
