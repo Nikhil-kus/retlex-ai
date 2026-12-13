@@ -36,7 +36,7 @@ function setup() {
     clearTimeout: (id: number) => timers.delete(id),
     reviewItems: [unchanged, original],
     recognitionRef: { current: null }, correctionRef: { current: null }, isListeningRef: { current: false },
-    voiceEngine: { engine: 'browser' },
+    androidRetryRef: { current: false }, voiceEngine: { engine: 'browser' },
     heldInputRef: { current: null }, baseReviewItemsRef: { current: [] },
     itemOverridesRef: { current: {} }, globalTranscriptRef: { current: '' },
     currentBreathRef: { current: '' }, matchCacheRef: { current: new Map() },
@@ -44,7 +44,7 @@ function setup() {
     _isDebug: false, parseVoiceItems, voiceQuantityForProduct, canCorrectProductByVoice, normalizeVoiceName,
     initialShop: { id: 'test' }, pendingRequests: { current: new Set() }, automaticRef: { current: null }, voicePrefsCache: { get: () => null },
     startAutomaticReview: (...args: Parameters<typeof startAutomaticReview>) => {
-      const review = startAutomaticReview(args[0], args[1], args[2], args[3], args[4], {
+      const review = startAutomaticReview(args[0], args[1], args[2], args[3], args[4], args[5] === null ? null : {
         initialized: Promise.resolve(), audio: Promise.resolve(null), stop() {}, abort() {},
         track: () => undefined, markStart() {}, takeClip: () => audio,
       });
@@ -597,4 +597,49 @@ test('a single clip containing two unknowns uses distinct quantities to reconcil
   h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend(); await h.settled();
   assert.equal(calls, 1);
   assert.deepEqual(h.scope.reviewItems.map((c: import('firebase/firestore').DocumentData) => [c.productId, c.quantity]), [['jeera', 2], ['besan', 1]]);
+});
+
+test('Android uses one mic at a time and retries empty speech without a placeholder', async () => {
+  const h = setup();
+  h.scope.window.navigator = { userAgent: 'Android' };
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  rec.onspeechstart(); rec.onspeechend();
+  h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
+  await h.settled();
+  assert.equal(h.uploads.length, 0);
+  assert.equal(h.scope.reviewItems.length, 2);
+  assert.match(h.scope.setVoiceMessageValue, /backup/);
+  h.main.onPointerDown(h.pointer());
+  assert.equal(h.scope.recognitionRef.current, null);
+  h.main.onPointerUp(h.pointer()); h.advance(500); await h.settled();
+  assert.equal(h.uploads.length, 1);
+  assert.equal(h.scope.setFinalTranscriptValue, 'lux soap');
+  assert.equal(h.scope.reviewItems.at(-1).productId, 'lux');
+  assert.equal(h.scope.correctionRef.current, null);
+});
+
+test('Android native speech keeps the transcript and does not upload a second recording', async () => {
+  const h = setup();
+  h.scope.window.navigator = { userAgent: 'Android' };
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  h.speak('lux soap');
+  h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
+  await h.settled();
+  assert.equal(h.scope.reviewItems.at(-1).productId, 'lux');
+  assert.equal(h.scope.androidRetryRef.current, false);
+  assert.equal(h.uploads.length, 0);
+});
+
+test('Android backup cancellation leaves the bill alone and never uploads', async () => {
+  const h = setup();
+  h.scope.window.navigator = { userAgent: 'Android' };
+  h.scope.androidRetryRef.current = true;
+  h.main.onPointerDown(h.pointer());
+  h.main.onPointerCancel(h.pointer());
+  await h.settled();
+  assert.equal(h.scope.reviewItems.length, 2);
+  assert.equal(h.uploads.length, 0);
+  assert.equal(h.scope.correctionRef.current, null);
 });

@@ -71,6 +71,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const recognitionRef = useRef<any>(null);
   const correctionRef = useRef<{ recording: ReturnType<typeof startCorrectionRecording>; request: AbortController } | null>(null);
   const pendingRequests = useRef(new Set<AbortController>());
+  const androidRetryRef = useRef(false);
   const automaticRef = useRef<AbortController | null>(null);
   const isListeningRef = useRef(false);
   const heldInputRef = useRef<number | string | null>(null);
@@ -596,16 +597,20 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     automaticRef.current = request;
     pendingRequests.current.add(request);
     request.signal.addEventListener('abort', () => pendingRequests.current.delete(request), { once: true });
-    const automatic = voiceEngine.engine === 'browser' ? startAutomaticReview(request.signal,
-      text => processVoiceTextToItems(text).items,
-      async (audio, cards) => {
+    // Give Android's native recognizer exclusive microphone access. If it
+    // returns nothing, record the next hold separately for voice correction.
+    const android = voiceEngine.engine === 'browser' && /Android/i.test(window.navigator?.userAgent || '');
+    const retry = android && androidRetryRef.current;
+    const upload = async (audio: ArrayBuffer, cards: { matchCandidates?: { id: string }[] }[]): Promise<string> => {
         const headers = await correctionHeaders(shop.id, catalog, cards.flatMap(card => card.matchCandidates || []));
         const response = await merchantFetch('/api/voice/correction', { method: 'POST', body: audio, headers,
           signal: AbortSignal.any([request.signal, AbortSignal.timeout(18000)]) });
         if (response.status === 401 || response.status === 403) throw new Error('Sign in with an account authorized for this shop.');
         if (!response.ok) throw new Error('Correction failed');
         return (await response.json()).transcript;
-      },
+      };
+    const automatic = voiceEngine.engine === 'browser' ? startAutomaticReview(request.signal,
+      text => processVoiceTextToItems(text).items, upload,
       (original, replacement) => {
         const updated = { ...replacement, suggestions: getSuggestions(replacement) };
         const replace = (item: typeof original) => !request.signal.aborted && item.voiceId === original.voiceId &&
@@ -615,7 +620,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       }, card => {
         setReviewItems(items => [...items, { ...card, suggestions: getSuggestions(card) }]);
         setIsReviewing(true);
-      }) : null;
+      }, android ? null : undefined) : null;
     recognition.releaseAudio = automatic?.releaseMic;
     recognition.onspeechstart = automatic?.speechStart;
     recognition.onspeechend = automatic?.speechEnd;
@@ -835,6 +840,41 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         }
     };
 
+    if (retry) {
+      androidRetryRef.current = false;
+      const recording = startCorrectionRecording();
+      const session = { recording, request };
+      correctionRef.current = session;
+      recognitionRef.current = null;
+      setVoiceMessage('Listening with backup recognition. Release after speaking.');
+      void (async () => {
+        try {
+          const audio = await recording.audio;
+          if (request.signal.aborted) return;
+          clearVoiceHold();
+          if (!audio) { setVoiceMessage('Hold the mic longer and repeat the item.'); return; }
+          setVoiceMessage('Transcribing your order…');
+          const transcript = (await upload(audio, [])).trim();
+          if (request.signal.aborted) return;
+          if (!transcript) { setVoiceMessage('No words heard. Check your microphone and try again.'); return; }
+          setVoiceMessage('');
+          recognitionRef.current = recognition;
+          recognition.onresult({ results: [{ 0: { transcript, confidence: 1 }, isFinal: true }] });
+        } catch (error) {
+          if (!request.signal.aborted) setVoiceMessage(error instanceof Error && error.message.startsWith('Sign in')
+            ? error.message : 'Backup recognition failed. Check your connection and try again.');
+        } finally {
+          pendingRequests.current.delete(request);
+          if (correctionRef.current === session) {
+            correctionRef.current = null;
+            recognitionRef.current = null;
+            clearVoiceHold();
+          }
+        }
+      })();
+      return;
+    }
+
     recognition.onerror = (e: any) => {
         if (recognitionRef.current !== recognition) return;
         console.error("Speech recognition error:", e.error);
@@ -890,6 +930,10 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
           try { startRecognizer(); return; } catch (_) { stopVoiceInput(); }
         }
         recognitionRef.current = null;
+        if (android && !request.signal.aborted) {
+          androidRetryRef.current = !globalTranscriptRef.current.trim();
+          setVoiceMessage(androidRetryRef.current ? 'No words heard. Hold again to use backup recognition.' : '');
+        }
         if (automatic) void automatic.finish().finally(() => pendingRequests.current.delete(request));
         else pendingRequests.current.delete(request);
     };

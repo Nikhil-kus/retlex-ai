@@ -14,8 +14,13 @@ export function startAutomaticReview(
   upload: (audio: ArrayBuffer, cards: Card[]) => Promise<string>,
   update: (original: Card, replacement: Card) => void,
   missingCard: (card: Card) => void,
-  capture = startCorrectionRecording(true),
+  recorder: ReturnType<typeof startCorrectionRecording> | null = startCorrectionRecording(true),
 ) {
+  // Keep confidence checks and review IDs even when the platform owns the mic.
+  const capture = recorder ?? {
+    audio: Promise.resolve(null), initialized: Promise.resolve(),
+    track: () => undefined, abort() {}, markStart() {}, takeClip: () => null,
+  };
   void capture.audio.catch(() => {});
   const id = crypto.randomUUID();
   let clips: (ArrayBuffer | null)[] = [];
@@ -65,6 +70,7 @@ export function startAutomaticReview(
   return {
     track: capture.track,
     start(recognize: () => void) {
+      if (!recorder) { recognize(); return; }
       // A denied or stalled secondary capture must leave primary recognition available.
       const timer = setTimeout(() => capture.abort(), 1800);
       void capture.initialized.then(() => {
