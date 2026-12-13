@@ -15,6 +15,7 @@ export function startAutomaticReview(
   update: (original: Card, replacement: Card) => void,
   missingCard: (card: Card) => void,
   recorder: ReturnType<typeof startCorrectionRecording> | null = startCorrectionRecording(true),
+  androidStatus?: (message: string, retryNeeded: boolean) => void,
 ) {
   // Keep confidence checks and review IDs even when the platform owns the mic.
   const capture = recorder ?? {
@@ -29,11 +30,13 @@ export function startAutomaticReview(
   let released = false;
   let finalClip: ArrayBuffer | null = null;
   let overflow = false;
+  let heardWords = false;
+  const unheard: ArrayBuffer[] = [];
   let latest: Card[] = [];
   const lowWords = new Set<string>();
   const missing: Card[] = [];
   const work: { audio: ArrayBuffer; parsed: Card[] }[] = [];
-  signal.addEventListener('abort', () => { capture.abort(); work.length = clips.length = 0; }, { once: true });
+  signal.addEventListener('abort', () => { capture.abort(); work.length = clips.length = unheard.length = 0; }, { once: true });
   function speechEnd() {
     if (!open) return;
     open = false;
@@ -43,8 +46,19 @@ export function startAutomaticReview(
   function closeBreath() {
     speechEnd();
     if (signal.aborted) return;
+    if (segments.some(s => s.text.trim())) heardWords = true;
     if (clips.length === 0 && segments.length === 1) clips.push(finalClip ?? capture.takeClip());
+    // Android may stop without speech events or a result. Only recover
+    // the remaining recording if there was no earlier text to duplicate.
+    if (androidStatus && !heardWords && !clips.length && !segments.length && finalClip && finalClip.byteLength >= 3244) {
+      const pcm = new Int16Array(finalClip, 44);
+      if (pcm.some(sample => Math.abs(sample) > 200)) clips.push(finalClip);
+    }
     finalClip = null;
+    if (androidStatus && !overflow && !segments.some(s => s.text.trim())) {
+      for (const clip of clips) if (clip && unheard.length < 16) unheard.push(clip);
+      clips = [];
+    }
     if (!overflow && clips.length === 1 && clips[0] && !segments.some(segment => segment.text.trim()) && work.length < 16) {
       const voiceId = crypto.randomUUID();
       const card = { voiceId, voiceRevision: voiceId, name: 'Unrecognized product', productId: null, price: 0,
@@ -57,6 +71,10 @@ export function startAutomaticReview(
       clips.forEach((audio, i) => {
         const group = clips.length === 1 ? segments : [segments[i]];
         if (!audio || !group.length || work.length >= 16) return;
+        if (androidStatus && group.every(segment => !segment.text.trim())) {
+          if (unheard.length < 16) unheard.push(audio);
+          return;
+        }
         const parsed = match(group.map(s => s.text).join(' '));
         if (group.some(s => s.low) || parsed.some(canCorrectProductByVoice)) work.push({ audio, parsed });
       });
@@ -68,6 +86,7 @@ export function startAutomaticReview(
     overflow = false;
   }
   return {
+    hasMissingAudio: () => unheard.length > 0,
     track: capture.track,
     start(recognize: () => void) {
       if (!recorder) { recognize(); return; }
@@ -103,6 +122,28 @@ export function startAutomaticReview(
     async finish() {
       capture.abort();
       if (signal.aborted) return;
+      // No browser text means there is no card to replace. Parse the
+      // recovered phrase directly, including multiple items in one breath.
+      if (androidStatus && unheard.length) {
+        androidStatus('Checking missed speech…', false);
+        let failed = false;
+        for (const audio of unheard.splice(0)) {
+          if (signal.aborted) return;
+          try {
+            const text = (await upload(audio, [])).trim();
+            if (signal.aborted) return;
+            const recovered = text ? match(text) : [];
+            if (!recovered.length) failed = true;
+            for (const item of recovered) {
+              missingCard({ ...item, voiceId: crypto.randomUUID(), voiceRevision: crypto.randomUUID() });
+            }
+          } catch {
+            failed = true;
+          }
+        }
+        if (signal.aborted) return;
+        androidStatus(failed ? 'Some speech was unclear. Hold again for just the missed item.' : '', failed);
+      }
       for (const card of missing) { latest.push(card); missingCard(card); }
       const attempted = new Set<string | undefined>();
       for (const { audio, parsed } of work) {

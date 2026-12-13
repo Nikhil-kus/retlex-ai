@@ -597,8 +597,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     automaticRef.current = request;
     pendingRequests.current.add(request);
     request.signal.addEventListener('abort', () => pendingRequests.current.delete(request), { once: true });
-    // Give Android's native recognizer exclusive microphone access. If it
-    // returns nothing, record the next hold separately for voice correction.
+    // Share the captured track with Web Speech. Only a manual retry needs
+    // exclusive access to the recorder.
     const android = voiceEngine.engine === 'browser' && /Android/i.test(window.navigator?.userAgent || '');
     const retry = android && androidRetryRef.current;
     const upload = async (audio: ArrayBuffer, cards: { matchCandidates?: { id: string }[] }[]): Promise<string> => {
@@ -618,9 +618,14 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         baseReviewItemsRef.current = baseReviewItemsRef.current.map(replace);
         setReviewItems(items => items.map(replace));
       }, card => {
+        if (android && (request.signal.aborted || automaticRef.current !== request)) return;
         setReviewItems(items => [...items, { ...card, suggestions: getSuggestions(card) }]);
         setIsReviewing(true);
-      }, android ? null : undefined) : null;
+      }, retry ? null : undefined, android && !retry ? (message, retryNeeded) => {
+        if (automaticRef.current !== request || request.signal.aborted) return;
+        androidRetryRef.current = retryNeeded;
+        setVoiceMessage(message);
+      } : undefined) : null;
     recognition.releaseAudio = automatic?.releaseMic;
     recognition.onspeechstart = automatic?.speechStart;
     recognition.onspeechend = automatic?.speechEnd;
@@ -931,7 +936,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         }
         recognitionRef.current = null;
         if (android && !request.signal.aborted) {
-          androidRetryRef.current = !globalTranscriptRef.current.trim();
+          androidRetryRef.current = !globalTranscriptRef.current.trim() && !automatic?.hasMissingAudio();
           setVoiceMessage(androidRetryRef.current ? 'No words heard. Hold again to use backup recognition.' : '');
         }
         if (automatic) void automatic.finish().finally(() => pendingRequests.current.delete(request));

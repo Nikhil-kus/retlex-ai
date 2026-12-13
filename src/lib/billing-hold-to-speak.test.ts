@@ -46,8 +46,8 @@ function setup() {
     startAutomaticReview: (...args: Parameters<typeof startAutomaticReview>) => {
       const review = startAutomaticReview(args[0], args[1], args[2], args[3], args[4], args[5] === null ? null : {
         initialized: Promise.resolve(), audio: Promise.resolve(null), stop() {}, abort() {},
-        track: () => undefined, markStart() {}, takeClip: () => audio,
-      });
+        track: () => scope.track, markStart() {}, takeClip: () => scope.clips ? scope.clips.shift() : audio,
+      }, args[6]);
       return { ...review, start: (begin: () => void) => begin() };
     }, correctionHeaders: async () => ({ "Content-Type": "audio/wav" }), catalog: [], shop: { id: "test" }, openSuggestionIdxRef: { current: null },
     getSuggestions: () => ({ brandVariants: [], sizeVariants: [] }),
@@ -599,11 +599,12 @@ test('a single clip containing two unknowns uses distinct quantities to reconcil
   assert.deepEqual(h.scope.reviewItems.map((c: import('firebase/firestore').DocumentData) => [c.productId, c.quantity]), [['jeera', 2], ['besan', 1]]);
 });
 
-test('Android uses one mic at a time and retries empty speech without a placeholder', async () => {
+test('Android retries manually only when no recording was available', async () => {
   const h = setup();
   h.scope.window.navigator = { userAgent: 'Android' };
   h.main.onPointerDown(h.pointer());
   const rec = h.scope.recognitionRef.current;
+  h.scope.clips = [];
   rec.onspeechstart(); rec.onspeechend();
   h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
   await h.settled();
@@ -632,14 +633,85 @@ test('Android native speech keeps the transcript and does not upload a second re
   assert.equal(h.uploads.length, 0);
 });
 
-test('Android backup cancellation leaves the bill alone and never uploads', async () => {
+test('Android automatic capture cancellation leaves the bill alone and never uploads', async () => {
   const h = setup();
   h.scope.window.navigator = { userAgent: 'Android' };
-  h.scope.androidRetryRef.current = true;
   h.main.onPointerDown(h.pointer());
   h.main.onPointerCancel(h.pointer());
   await h.settled();
   assert.equal(h.scope.reviewItems.length, 2);
   assert.equal(h.uploads.length, 0);
   assert.equal(h.scope.correctionRef.current, null);
+});
+test('Android sends only the unresolved interval and keeps the direct product and quantity', async () => {
+  const h = setup();
+  h.scope.window.navigator = { userAgent: 'Android' };
+  const missed = new ArrayBuffer(5400);
+  h.scope.clips = [new ArrayBuffer(7000), missed];
+  h.scope.reviewItems = [];
+  h.scope.voiceMatcherRef.current = createVoiceProductMatcher([
+    { id: 'jeera', name: 'Jeera', baseUnit: 'kg', price: 10 },
+    { id: 'besan', name: 'Besan', baseUnit: 'kg', price: 10 },
+  ]);
+  h.scope.fetch = async (_path: string, options: RequestInit) => {
+    h.uploads.push(options);
+    return Response.json({ transcript: 'ek kilo besan' });
+  };
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  rec.onspeechstart(); h.speak('do kilo jeera'); rec.onspeechend();
+  rec.onspeechstart();
+  rec.onresult({ results: ['do kilo jeera', 'ek kilo zorbax'].map(transcript => ({ 0: { transcript }, isFinal: true })) });
+  rec.onspeechend(); h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
+  await h.settled();
+  assert.equal(h.uploads.length, 1, JSON.stringify(h.scope.reviewItems.map((c: import('firebase/firestore').DocumentData) => [c.sourceRawText,c.spokenWord,c.parsedQty,c.parsedUnit])));
+  assert.equal(h.uploads[0].body, missed);
+  assert.deepEqual(h.scope.reviewItems.map((c: import('firebase/firestore').DocumentData) => [c.productId, c.quantity]), [['jeera', 2], ['besan', 1]]);
+});
+
+
+test('Android recovers a missing transcript on the first hold, once', async () => {
+  const h = setup();
+  h.scope.window.navigator = { userAgent: 'Android' };
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  rec.onspeechstart(); rec.onspeechend();
+  h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend(); rec.onend();
+  await h.settled();
+  assert.equal(h.uploads.length, 1);
+  assert.equal(h.scope.reviewItems.length, 3);
+  assert.equal(h.scope.reviewItems.at(-1).productId, 'lux');
+  assert.equal(h.scope.androidRetryRef.current, false);
+});
+
+test('Android shares the live track and skips silent audio without speech events', async () => {
+  const h = setup();
+  h.scope.window.navigator = { userAgent: 'Android' };
+  h.scope.track = { readyState: 'live' };
+  let input;
+  h.scope.window.SpeechRecognition.prototype.start = (track: unknown) => { input = track; };
+  h.main.onPointerDown(h.pointer());
+  assert.equal(input, h.scope.track);
+  const rec = h.scope.recognitionRef.current;
+  h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
+  await h.settled();
+  assert.equal(h.uploads.length, 0);
+  assert.equal(h.scope.reviewItems.length, 2);
+});
+
+test('Android drops a late missed-item response after another hold begins', async () => {
+  const h = setup();
+  h.scope.window.navigator = { userAgent: 'Android' };
+  const deferred = Promise.withResolvers<Response>();
+  h.scope.fetch = () => deferred.promise;
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  rec.onspeechstart(); rec.onspeechend();
+  h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
+  await h.settled();
+  h.main.onPointerDown(h.pointer());
+  deferred.resolve(Response.json({ transcript: 'lux soap' }));
+  await h.settled();
+  assert.equal(h.scope.reviewItems.length, 2);
+  h.main.onPointerCancel(h.pointer());
 });
