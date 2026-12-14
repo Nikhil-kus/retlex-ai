@@ -7,7 +7,7 @@ type Card = {
   voiceId?: string; voiceRevision?: string; needsMatchReview?: boolean; voiceStatus?: string;
   matchCandidates?: { id: string }[];
 };
-type Segment = { text: string; low: boolean };
+type Segment = { text: string };
 
 export function startAutomaticReview(
   signal: AbortSignal, match: (text: string) => Card[],
@@ -33,7 +33,6 @@ export function startAutomaticReview(
   let heardWords = false;
   const unheard: ArrayBuffer[] = [];
   let latest: Card[] = [];
-  const lowWords = new Set<string>();
   const missing: Card[] = [];
   const work: { audio: ArrayBuffer; parsed: Card[] }[] = [];
   signal.addEventListener('abort', () => { capture.abort(); work.length = clips.length = unheard.length = 0; }, { once: true });
@@ -76,10 +75,9 @@ export function startAutomaticReview(
           return;
         }
         const parsed = match(group.map(s => s.text).join(' '));
-        if (group.some(s => s.low) || parsed.some(canCorrectProductByVoice)) work.push({ audio, parsed });
+        if (parsed.some(canCorrectProductByVoice)) work.push({ audio, parsed });
       });
     }
-    for (const segment of segments.filter(s => s.low)) lowWords.add(segment.text.toLowerCase());
     capture.markStart();
     clips = [];
     segments = [];
@@ -90,12 +88,10 @@ export function startAutomaticReview(
     track: capture.track,
     start(recognize: () => void) {
       if (!recorder) { recognize(); return; }
-      // A denied or stalled secondary capture must leave primary recognition available.
+      // Never await the optional recorder before starting Web Speech.
       const timer = setTimeout(() => capture.abort(), 1800);
-      void capture.initialized.then(() => {
-        clearTimeout(timer);
-        if (!signal.aborted) recognize();
-      });
+      void capture.initialized.then(() => clearTimeout(timer));
+      if (!signal.aborted) recognize();
     },
     releaseMic() {
       if (released) return;
@@ -107,17 +103,14 @@ export function startAutomaticReview(
     speechStart() { if (!released && !open) { capture.markStart(); open = true; } },
     speechEnd, closeBreath,
     results(results: ArrayLike<{ isFinal: boolean; 0: { transcript: string; confidence: number } }>) {
-      segments = Array.from(results, r => ({ text: r[0].transcript, low: r.isFinal && r[0].confidence > 0 && r[0].confidence < 0.45 }));
+      segments = Array.from(results, r => ({ text: r[0].transcript }));
     },
     cards(cards: Card[]) {
-      latest = cards.map((card, i) => {
-        const word = (card.spokenWord || card.name).toLowerCase();
-        const low = [...lowWords].some(text => text.includes(word)) || segments.some(s => s.low && s.text.toLowerCase().includes(word));
-        return { ...card, ...(low ? { productId: null, confidence: 'low', needsMatchReview: true, matchCandidateDetails: [] } : {}),
-          voiceId: id + '-' + i, voiceRevision: crypto.randomUUID(),
-          voiceStatus: low || canCorrectProductByVoice(card) ? 'Choose a product or hold to retry if recognition stays unclear.' : undefined };
-      });
-      return latest;
+      // Keep exactly the original matcher output, attaching only revision IDs.
+      latest = cards.map((card, i) => ({
+        ...card, voiceId: id + '-' + i, voiceRevision: crypto.randomUUID(),
+      }));
+      return latest.map(card => ({ ...card }));
     },
     async finish() {
       capture.abort();
@@ -125,7 +118,6 @@ export function startAutomaticReview(
       // No browser text means there is no card to replace. Parse the
       // recovered phrase directly, including multiple items in one breath.
       if (androidStatus && unheard.length) {
-        androidStatus('Checking missed speech…', false);
         let failed = false;
         for (const audio of unheard.splice(0)) {
           if (signal.aborted) return;
@@ -156,7 +148,6 @@ export function startAutomaticReview(
         if (!pending.length || pending.some(card => attempted.has(card.voiceId))) continue;
         for (const original of pending) {
           attempted.add(original.voiceId);
-          update(original, { ...original, voiceStatus: 'Improving recognition.' });
         }
         try {
           const recovered = match(await upload(audio, pending));
@@ -182,7 +173,7 @@ export function startAutomaticReview(
           });
           if (new Set(replacements).size !== pending.length) throw new Error();
           pending.forEach((original, i) => update(original, { ...replacements[i], voiceId: original.voiceId,
-            voiceRevision: crypto.randomUUID(), voiceStatus: 'Product identified' }));
+            voiceRevision: crypto.randomUUID() }));
         } catch (error) {
           if (signal.aborted) break;
           const voiceStatus = error instanceof Error && error.message.startsWith('Sign in') ? error.message

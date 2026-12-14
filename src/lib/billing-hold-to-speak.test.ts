@@ -36,7 +36,7 @@ function setup() {
     clearTimeout: (id: number) => timers.delete(id),
     reviewItems: [unchanged, original],
     recognitionRef: { current: null }, correctionRef: { current: null }, isListeningRef: { current: false },
-    androidRetryRef: { current: false }, voiceEngine: { engine: 'browser' },
+    voiceEngine: { engine: 'browser' },
     heldInputRef: { current: null }, baseReviewItemsRef: { current: [] },
     itemOverridesRef: { current: {} }, globalTranscriptRef: { current: '' },
     currentBreathRef: { current: '' }, matchCacheRef: { current: new Map() },
@@ -543,7 +543,7 @@ test('speech boundary without Web Speech text produces an individually recoverab
   assert.equal(h.scope.reviewItems.at(-1).productId, 'lux');
 });
 
-test('low browser confidence gates a catalog hit and leaves uncertainty visible after network failure', async () => {
+test('low browser confidence never demotes an original catalog match', async () => {
   const h = setup();
   let calls = 0;
   h.scope.fetch = async () => { calls++; throw new Error('offline'); };
@@ -554,10 +554,9 @@ test('low browser confidence gates a catalog hit and leaves uncertainty visible 
   rec.onspeechend();
   h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend(); await h.settled();
   const card = h.scope.reviewItems.at(-1);
-  assert.equal(calls, 1);
-  assert.equal(card.productId, null);
-  assert.equal(card.needsMatchReview, true);
-  assert.match(card.voiceStatus, /Could not identify/);
+  assert.equal(calls, 0);
+  assert.equal(card.productId, 'lux');
+  assert.equal(card.voiceStatus, undefined);
 });
 
 test('continuous speech sends only the unresolved interval and keeps the direct product and quantity', async () => {
@@ -599,7 +598,7 @@ test('a single clip containing two unknowns uses distinct quantities to reconcil
   assert.deepEqual(h.scope.reviewItems.map((c: import('firebase/firestore').DocumentData) => [c.productId, c.quantity]), [['jeera', 2], ['besan', 1]]);
 });
 
-test('Android retries manually only when no recording was available', async () => {
+test('Android starts native recognition again when no recording was available', async () => {
   const h = setup();
   h.scope.window.navigator = { userAgent: 'Android' };
   h.main.onPointerDown(h.pointer());
@@ -610,11 +609,13 @@ test('Android retries manually only when no recording was available', async () =
   await h.settled();
   assert.equal(h.uploads.length, 0);
   assert.equal(h.scope.reviewItems.length, 2);
-  assert.match(h.scope.setVoiceMessageValue, /backup/);
+  assert.match(h.scope.setVoiceMessageValue, /No words heard/);
   h.main.onPointerDown(h.pointer());
-  assert.equal(h.scope.recognitionRef.current, null);
-  h.main.onPointerUp(h.pointer()); h.advance(500); await h.settled();
-  assert.equal(h.uploads.length, 1);
+  const next = h.scope.recognitionRef.current;
+  assert.ok(next);
+  h.speak('lux soap');
+  h.main.onPointerUp(h.pointer()); h.advance(500); next.onend(); await h.settled();
+  assert.equal(h.uploads.length, 0);
   assert.equal(h.scope.setFinalTranscriptValue, 'lux soap');
   assert.equal(h.scope.reviewItems.at(-1).productId, 'lux');
   assert.equal(h.scope.correctionRef.current, null);
@@ -629,7 +630,6 @@ test('Android native speech keeps the transcript and does not upload a second re
   h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
   await h.settled();
   assert.equal(h.scope.reviewItems.at(-1).productId, 'lux');
-  assert.equal(h.scope.androidRetryRef.current, false);
   assert.equal(h.uploads.length, 0);
 });
 
@@ -681,17 +681,16 @@ test('Android recovers a missing transcript on the first hold, once', async () =
   assert.equal(h.uploads.length, 1);
   assert.equal(h.scope.reviewItems.length, 3);
   assert.equal(h.scope.reviewItems.at(-1).productId, 'lux');
-  assert.equal(h.scope.androidRetryRef.current, false);
 });
 
-test('Android shares the live track and skips silent audio without speech events', async () => {
+test('Android uses original native microphone call even with a recorded track', async () => {
   const h = setup();
   h.scope.window.navigator = { userAgent: 'Android' };
   h.scope.track = { readyState: 'live' };
   let input;
   h.scope.window.SpeechRecognition.prototype.start = (track: unknown) => { input = track; };
   h.main.onPointerDown(h.pointer());
-  assert.equal(input, h.scope.track);
+  assert.equal(input, undefined);
   const rec = h.scope.recognitionRef.current;
   h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
   await h.settled();
@@ -714,4 +713,68 @@ test('Android drops a late missed-item response after another hold begins', asyn
   await h.settled();
   assert.equal(h.scope.reviewItems.length, 2);
   h.main.onPointerCancel(h.pointer());
+});
+
+test('optional recorder initialization does not delay native recognition', () => {
+  const ready = Promise.withResolvers<void>();
+  const review = startAutomaticReview(new AbortController().signal, () => [], async () => '', () => {}, () => {}, {
+    initialized: ready.promise, audio: Promise.resolve(null), stop() {}, abort() {},
+    track: () => undefined, markStart() {}, takeClip: () => null,
+  });
+  let started = false;
+  review.start(() => { started = true; });
+  assert.equal(started, true);
+  ready.resolve();
+});
+
+test('Android displays all original cards immediately and silently corrects only the unresolved clip after release', async () => {
+  const h = setup();
+  h.scope.window.navigator = { userAgent: 'Android' };
+  h.scope.reviewItems = [];
+  h.scope.voiceMatcherRef.current = createVoiceProductMatcher([
+    { id: 'jeera', name: 'Jeera', baseUnit: 'kg', price: 10 },
+    { id: 'besan', name: 'Besan', baseUnit: 'kg', price: 10 },
+  ]);
+  const reply = Promise.withResolvers<Response>();
+  const missed = new ArrayBuffer(6000);
+  h.scope.clips = [new ArrayBuffer(8000), missed];
+  h.scope.fetch = (_path: string, options: RequestInit) => { h.uploads.push(options); return reply.promise; };
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  rec.onspeechstart();
+  rec.onresult({ results: [{ 0: { transcript: 'do kilo jeera', confidence: 0.21 }, isFinal: true }] });
+  rec.onspeechend();
+  rec.onspeechstart();
+  rec.onresult({ results: ['do kilo jeera', 'ek kilo zorbax'].map(transcript => ({ 0: { transcript, confidence: 0.21 }, isFinal: true })) });
+  rec.onspeechend();
+  assert.equal(h.uploads.length, 0);
+  assert.deepEqual(h.scope.reviewItems.map((c: import('firebase/firestore').DocumentData) => c.productId), ['jeera', null]);
+  const original = h.scope.reviewItems[0];
+  const wrong = h.scope.reviewItems[1];
+  h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
+  await h.settled();
+  assert.equal(h.uploads.length, 1);
+  assert.equal(h.uploads[0].body, missed);
+  assert.equal(h.scope.reviewItems[0], original);
+  assert.equal(h.scope.reviewItems[1], wrong);
+  reply.resolve(Response.json({ transcript: 'ek kilo besan' })); await h.settled();
+  assert.equal(h.scope.reviewItems[0], original);
+  assert.deepEqual(h.scope.reviewItems.map((c: import('firebase/firestore').DocumentData) => [c.productId, c.quantity]), [['jeera',2],['besan',1]]);
+});
+
+test('network interruption does not start Gnani while the original hold is active', async () => {
+  const h = setup();
+  h.scope.window.navigator = { userAgent: 'Android' };
+  h.main.onPointerDown(h.pointer());
+  const rec = h.scope.recognitionRef.current;
+  rec.onspeechstart(); h.speak('zorbax'); rec.onspeechend();
+  rec.onerror({ error: 'network' }); rec.onend();
+  assert.equal(rec.starts, 2);
+  assert.equal(h.scope.isListeningRef.current, true);
+  await h.settled();
+  assert.equal(h.uploads.length, 0);
+  h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
+  await h.settled();
+  assert.equal(h.uploads.length, 1);
+  assert.equal(h.scope.reviewItems.at(-1).productId, 'lux');
 });

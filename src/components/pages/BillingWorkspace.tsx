@@ -71,7 +71,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const recognitionRef = useRef<any>(null);
   const correctionRef = useRef<{ recording: ReturnType<typeof startCorrectionRecording>; request: AbortController } | null>(null);
   const pendingRequests = useRef(new Set<AbortController>());
-  const androidRetryRef = useRef(false);
   const automaticRef = useRef<AbortController | null>(null);
   const isListeningRef = useRef(false);
   const heldInputRef = useRef<number | string | null>(null);
@@ -597,10 +596,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     automaticRef.current = request;
     pendingRequests.current.add(request);
     request.signal.addEventListener('abort', () => pendingRequests.current.delete(request), { once: true });
-    // Share the captured track with Web Speech. Only a manual retry needs
-    // exclusive access to the recorder.
+    // Web Speech owns the primary recognition flow; recording is best-effort.
     const android = voiceEngine.engine === 'browser' && /Android/i.test(window.navigator?.userAgent || '');
-    const retry = android && androidRetryRef.current;
     const upload = async (audio: ArrayBuffer, cards: { matchCandidates?: { id: string }[] }[]): Promise<string> => {
         const headers = await correctionHeaders(shop.id, catalog, cards.flatMap(card => card.matchCandidates || []));
         const response = await merchantFetch('/api/voice/correction', { method: 'POST', body: audio, headers,
@@ -618,26 +615,17 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         baseReviewItemsRef.current = baseReviewItemsRef.current.map(replace);
         setReviewItems(items => items.map(replace));
       }, card => {
-        if (android && (request.signal.aborted || automaticRef.current !== request)) return;
+        if (request.signal.aborted || automaticRef.current !== request) return;
         setReviewItems(items => [...items, { ...card, suggestions: getSuggestions(card) }]);
         setIsReviewing(true);
-      }, retry ? null : undefined, android && !retry ? (message, retryNeeded) => {
+      }, undefined, android ? (message) => {
         if (automaticRef.current !== request || request.signal.aborted) return;
-        androidRetryRef.current = retryNeeded;
         setVoiceMessage(message);
       } : undefined) : null;
     recognition.releaseAudio = automatic?.releaseMic;
     recognition.onspeechstart = automatic?.speechStart;
     recognition.onspeechend = automatic?.speechEnd;
-    const startRecognizer = () => {
-      const track = automatic?.track();
-      if (track?.readyState === 'live') {
-        try { recognition.start(track); return; } catch (error) {
-          if (!(error instanceof TypeError || (error instanceof DOMException && error.name === 'NotSupportedError'))) throw error;
-        }
-      }
-      recognition.start();
-    };
+    const startRecognizer = () => recognition.start();
     recognition.lang = "hi-IN";
     recognition.continuous = true;
     recognition.interimResults = true;
@@ -845,48 +833,13 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         }
     };
 
-    if (retry) {
-      androidRetryRef.current = false;
-      const recording = startCorrectionRecording();
-      const session = { recording, request };
-      correctionRef.current = session;
-      recognitionRef.current = null;
-      setVoiceMessage('Listening with backup recognition. Release after speaking.');
-      void (async () => {
-        try {
-          const audio = await recording.audio;
-          if (request.signal.aborted) return;
-          clearVoiceHold();
-          if (!audio) { setVoiceMessage('Hold the mic longer and repeat the item.'); return; }
-          setVoiceMessage('Transcribing your order…');
-          const transcript = (await upload(audio, [])).trim();
-          if (request.signal.aborted) return;
-          if (!transcript) { setVoiceMessage('No words heard. Check your microphone and try again.'); return; }
-          setVoiceMessage('');
-          recognitionRef.current = recognition;
-          recognition.onresult({ results: [{ 0: { transcript, confidence: 1 }, isFinal: true }] });
-        } catch (error) {
-          if (!request.signal.aborted) setVoiceMessage(error instanceof Error && error.message.startsWith('Sign in')
-            ? error.message : 'Backup recognition failed. Check your connection and try again.');
-        } finally {
-          pendingRequests.current.delete(request);
-          if (correctionRef.current === session) {
-            correctionRef.current = null;
-            recognitionRef.current = null;
-            clearVoiceHold();
-          }
-        }
-      })();
-      return;
-    }
-
     recognition.onerror = (e: any) => {
         if (recognitionRef.current !== recognition) return;
         console.error("Speech recognition error:", e.error);
         if (e.error === 'network' && automatic) {
-          clearVoiceHold();
-          recognition.releaseAudio?.();
-          setVoiceMessage('Browser recognition lost its connection. Reviewing captured speech.');
+          // Do not finish the order or launch correction while the mic is held.
+          // onend resumes the native recognizer during a hold.
+          if (!isListeningRef.current) recognition.releaseAudio?.();
           return;
         }
         if (e.error !== 'no-speech') {
@@ -936,8 +889,9 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         }
         recognitionRef.current = null;
         if (android && !request.signal.aborted) {
-          androidRetryRef.current = !globalTranscriptRef.current.trim() && !automatic?.hasMissingAudio();
-          setVoiceMessage(androidRetryRef.current ? 'No words heard. Hold again to use backup recognition.' : '');
+          if (!globalTranscriptRef.current.trim() && !automatic?.hasMissingAudio()) {
+            setVoiceMessage('No words heard. Hold again to retry.');
+          }
         }
         if (automatic) void automatic.finish().finally(() => pendingRequests.current.delete(request));
         else pendingRequests.current.delete(request);
@@ -984,7 +938,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   };
 
   const stopVoiceInput = () => {
-    if (recognitionRef.current) automaticRef.current?.abort();
+    automaticRef.current?.abort();
     clearVoiceHold();
     if (correctionRef.current) {
       abortCorrection();
@@ -1596,6 +1550,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       baseUnit: i.baseUnit || i.unit || 'pc',
       baseQuantity: i.baseQuantity || ((i.baseUnit === 'g' || i.baseUnit === 'ml') ? 100 : 1)
     }));
+    automaticRef.current?.abort();
     setCart(prev => [...prev, ...validItems]);
     setIsReviewing(false);
     setFile(null);
