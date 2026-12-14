@@ -465,15 +465,20 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       heldInputRef.current = null;
       return;
     }
-    if (original.voiceId) {
-      const claimed = { ...original, voiceRevision: crypto.randomUUID(), voiceStatus: undefined };
-      setReviewItems(items => items.map(item => item.voiceId === claimed.voiceId ? claimed : item));
-      original = claimed;
-    }
-    const { name, price } = original;
+    const before = original;
+    const claimed = { ...original, voiceId: original.voiceId ?? crypto.randomUUID(),
+      voiceRevision: crypto.randomUUID(), voiceStatus: undefined };
+    setReviewItems(items => items.map((item, itemIdx) => itemIdx === idx && item === before ? claimed : item));
+    original = claimed;
+    // Revision checks protect manual edits and repeated correction attempts.
+    const replace = (replacement: typeof original) => (item: typeof original) =>
+      !request.signal.aborted && item.voiceId === original.voiceId &&
+      item.voiceRevision === original.voiceRevision ? replacement : item;
     const recording = startCorrectionRecording();
     const request = new AbortController();
     const session = { recording, request };
+    pendingRequests.current.add(request);
+    request.signal.addEventListener('abort', () => pendingRequests.current.delete(request), { once: true });
     correctionRef.current = session;
     setCorrectingItemIdx(idx);
     setVoiceMessage('');
@@ -489,7 +494,13 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         setVoiceMessage('No recording captured. Hold the card and repeat the product name.');
         return;
       }
-      clearVoiceHold();
+      // The recording has closed its microphone. Let the next native hold
+      // start while this network request corrects the previous card.
+      if (correctionRef.current === session) {
+        correctionRef.current = null;
+        clearVoiceHold();
+        setCorrectingItemIdx(null);
+      }
       const response = await merchantFetch('/api/voice/correction', {
         method: 'POST',
         headers: await correctionHeaders(shop.id, catalog, original.matchCandidates),
@@ -522,11 +533,11 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         replacement = { ...replacement, ...converted, parsedQty: quantity, parsedUnit: unit,
           hasExplicitQty: original.hasExplicitQty, packetCount: original.packetCount };
       }
-      const updated = { ...replacement, voiceId: original.voiceId, suggestions: getSuggestions(replacement) };
-      // A deleted, replaced or manually edited card takes precedence over a late reply.
-      setReviewItems(items => items.map((item, itemIdx) =>
-        (original.voiceId ? item.voiceId === original.voiceId : itemIdx === idx) && item === original && item.name === name && item.price === price ? updated : item));
-      setVoiceMessage(updated.productId ? 'Product corrected.' : 'Product recognized. Choose the correct brand or pack size from the suggestions.');
+      const updated = { ...replacement, voiceId: original.voiceId, voiceRevision: crypto.randomUUID(),
+        voiceStatus: 'Corrected by Gnani', suggestions: getSuggestions(replacement) };
+      const apply = replace(updated);
+      baseReviewItemsRef.current = baseReviewItemsRef.current.map(apply);
+      setReviewItems(items => items.map(apply));
     } catch (error) {
       if (!request.signal.aborted) {
         setVoiceMessage(error instanceof Error && (capturing || error.message.startsWith('Sign in')) ? error.message
@@ -534,6 +545,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
           : 'Could not transcribe the recording. Hold the card to retry.');
       }
     } finally {
+      pendingRequests.current.delete(request);
       if (correctionRef.current === session) {
         correctionRef.current = null;
         clearVoiceHold();
@@ -606,7 +618,9 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         if (!response.ok) throw new Error('Correction failed');
         return (await response.json()).transcript;
       };
-    const automatic = voiceEngine.engine === 'browser' ? startAutomaticReview(request.signal,
+    // Android Chrome cannot feed the same microphone track into Web Speech.
+    // Default to native-only there; the merchant can opt in on compatible phones.
+    const automatic = voiceEngine.engine === 'browser' && (!android || voiceEngine.androidAutomatic) ? startAutomaticReview(request.signal,
       text => processVoiceTextToItems(text).items, upload,
       (original, replacement) => {
         const updated = { ...replacement, suggestions: getSuggestions(replacement) };
@@ -938,7 +952,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   };
 
   const stopVoiceInput = () => {
-    automaticRef.current?.abort();
+    for (const pending of pendingRequests.current) pending.abort();
     clearVoiceHold();
     if (correctionRef.current) {
       abortCorrection();
@@ -1550,7 +1564,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       baseUnit: i.baseUnit || i.unit || 'pc',
       baseQuantity: i.baseQuantity || ((i.baseUnit === 'g' || i.baseUnit === 'ml') ? 100 : 1)
     }));
-    automaticRef.current?.abort();
+    for (const pending of pendingRequests.current) pending.abort();
     setCart(prev => [...prev, ...validItems]);
     setIsReviewing(false);
     setFile(null);

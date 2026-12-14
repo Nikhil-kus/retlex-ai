@@ -115,26 +115,26 @@ export function startAutomaticReview(
     async finish() {
       capture.abort();
       if (signal.aborted) return;
-      // No browser text means there is no card to replace. Parse the
-      // recovered phrase directly, including multiple items in one breath.
-      if (androidStatus && unheard.length) {
-        let failed = false;
-        for (const audio of unheard.splice(0)) {
+      // Unrelated clips must not wait for a slower provider response.
+      // Bound concurrent calls to avoid overwhelming the merchant or provider.
+      const tasks: (() => Promise<void>)[] = [];
+      let missedFailed = false;
+      if (androidStatus) {
+        for (const audio of unheard.splice(0)) tasks.push(async () => {
           if (signal.aborted) return;
           try {
             const text = (await upload(audio, [])).trim();
             if (signal.aborted) return;
             const recovered = text ? match(text) : [];
-            if (!recovered.length) failed = true;
+            if (!recovered.length) missedFailed = true;
             for (const item of recovered) {
-              missingCard({ ...item, voiceId: crypto.randomUUID(), voiceRevision: crypto.randomUUID() });
+              missingCard({ ...item, voiceId: crypto.randomUUID(), voiceRevision: crypto.randomUUID(),
+                voiceStatus: item.productId ? 'Recognized by Gnani' : undefined });
             }
           } catch {
-            failed = true;
+            missedFailed = true;
           }
-        }
-        if (signal.aborted) return;
-        androidStatus(failed ? 'Some speech was unclear. Hold again for just the missed item.' : '', failed);
+        });
       }
       for (const card of missing) { latest.push(card); missingCard(card); }
       const attempted = new Set<string | undefined>();
@@ -149,39 +149,49 @@ export function startAutomaticReview(
         for (const original of pending) {
           attempted.add(original.voiceId);
         }
-        try {
-          const recovered = match(await upload(audio, pending));
-          if (signal.aborted) break;
-          if (cards.length !== recovered.length) throw new Error();
-          // Known products anchor the transcript. Multiple unknown products must
-          // have distinct explicit quantities/units to establish their identity.
-          const available = new Set(recovered);
-          for (const known of cards.filter(card => !pending.includes(card))) {
-            const anchors = [...available].filter(candidate => known.productId && known.productId === candidate.productId &&
-              known.parsedQty === candidate.parsedQty && known.parsedUnit === candidate.parsedUnit);
-            if (anchors.length !== 1) throw new Error();
-            available.delete(anchors[0]);
+        tasks.push(async () => {
+          if (signal.aborted) return;
+          try {
+            const recovered = match(await upload(audio, pending));
+            if (signal.aborted) return;
+            if (cards.length !== recovered.length) throw new Error();
+            // Known products anchor the transcript. Multiple unknown products must
+            // have distinct explicit quantities/units to establish their identity.
+            const available = new Set(recovered);
+            for (const known of cards.filter(card => !pending.includes(card))) {
+              const anchors = [...available].filter(candidate => known.productId && known.productId === candidate.productId &&
+                known.parsedQty === candidate.parsedQty && known.parsedUnit === candidate.parsedUnit);
+              if (anchors.length !== 1) throw new Error();
+              available.delete(anchors[0]);
+            }
+            const replacements = pending.map(original => {
+              const matches = [...available].filter(candidate =>
+                (!original.hasExplicitQty && pending.length === 1) ||
+                (original.hasExplicitQty && candidate.hasExplicitQty && candidate.parsedQty === original.parsedQty &&
+                  candidate.parsedUnit === original.parsedUnit));
+              if (matches.length !== 1 || !matches[0].productId || matches[0].needsMatchReview ||
+                  canCorrectProductByVoice(matches[0])) throw new Error();
+              return matches[0];
+            });
+            if (new Set(replacements).size !== pending.length) throw new Error();
+            pending.forEach((original, i) => update(original, { ...replacements[i], voiceId: original.voiceId,
+              voiceRevision: crypto.randomUUID(), voiceStatus: 'Corrected by Gnani' }));
+          } catch (error) {
+            if (signal.aborted) return;
+            const voiceStatus = error instanceof Error && error.message.startsWith('Sign in') ? error.message
+              : 'Could not identify. Choose a product or hold to retry.';
+            for (const original of pending) update(original, { ...original, voiceStatus });
           }
-          const replacements = pending.map(original => {
-            const matches = [...available].filter(candidate =>
-              (!original.hasExplicitQty && pending.length === 1) ||
-              (original.hasExplicitQty && candidate.hasExplicitQty && candidate.parsedQty === original.parsedQty &&
-                candidate.parsedUnit === original.parsedUnit));
-            if (matches.length !== 1 || !matches[0].productId || matches[0].needsMatchReview ||
-                canCorrectProductByVoice(matches[0])) throw new Error();
-            return matches[0];
-          });
-          if (new Set(replacements).size !== pending.length) throw new Error();
-          pending.forEach((original, i) => update(original, { ...replacements[i], voiceId: original.voiceId,
-            voiceRevision: crypto.randomUUID() }));
-        } catch (error) {
-          if (signal.aborted) break;
-          const voiceStatus = error instanceof Error && error.message.startsWith('Sign in') ? error.message
-            : 'Could not identify. Choose a product or hold to retry.';
-          for (const original of pending) update(original, { ...original, voiceStatus });
-        }
+        });
       }
       work.length = 0;
+      let next = 0;
+      await Promise.all(Array.from({ length: Math.min(3, tasks.length) }, async () => {
+        while (!signal.aborted && next < tasks.length) {
+          await tasks[next++]();
+        }
+      }));
+      if (!signal.aborted && missedFailed) androidStatus?.('Some speech was unclear. Hold again for just the missed item.', true);
       if (process.env.NODE_ENV === 'development') console.debug('Voice review', { cards: latest.length, attempted: attempted.size });
     },
   };

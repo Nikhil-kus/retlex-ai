@@ -8,6 +8,8 @@ import type { VoiceProduct } from '@/lib/voice-product-matcher';
 export function useVoiceEngine(products: readonly VoiceProduct[]) {
   // Intentionally session-only: refresh always restores the existing engine.
   const [engine, setEngine] = useState<'browser' | 'vosk'>('browser');
+  const android = typeof window !== 'undefined' && /Android/i.test(window.navigator.userAgent);
+  const [androidAutomatic, setAndroidAutomatic] = useState(false);
   const [resources, setResources] = useState<VoskResources | null>(null);
   const [progress, setProgress] = useState<LoadProgress | null>(null);
   const [message, setMessage] = useState('');
@@ -74,7 +76,7 @@ export function useVoiceEngine(products: readonly VoiceProduct[]) {
     return recognition;
   }
 
-  return { engine, setEngine, resources, progress, message, grammar, prepare, cancel, restore, createRecognition };
+  return { engine, setEngine, android, androidAutomatic, setAndroidAutomatic, resources, progress, message, grammar, prepare, cancel, restore, createRecognition };
 }
 
 export default function VoiceEngineControl({ voice, busy, onRestore, onConnect }: {
@@ -90,7 +92,14 @@ export default function VoiceEngineControl({ voice, busy, onRestore, onConnect }
     {expanded && <div id="voice-engine-settings" className="mt-2 max-h-[38vh] space-y-3 overflow-y-auto pb-2">
       <p className="text-slate-600">Compare Hindi voice recognition using your store inventory. Review every product and quantity before adding to a bill.</p>
       {voice.engine === 'browser' && <div>
-        <p>For unclear products, Retlex sends a short audio clip and shop vocabulary to Gnani for a second transcript.</p>
+        {voice.android ? <>
+          <p className="text-slate-700">Original voice recognition uses the microphone on its own. For an unclear product, hold that product’s card to correct it using Gnani.</p>
+          <label className="mt-2 flex items-start gap-2">
+            <input type="checkbox" className="mt-1" checked={voice.androidAutomatic} disabled={busy}
+              onChange={event => voice.setAndroidAutomatic(event.target.checked)} />
+            <span>Automatic audio correction (experimental)<br /><span className="text-slate-500">Some Android browsers cannot share microphone audio. Turn this off if results arrive late or speech stops appearing.</span></span>
+          </label>
+        </> : <p>For unclear products, Retlex sends a short audio clip and shop vocabulary to Gnani for a second transcript.</p>}
         <button type="button" disabled={busy} onClick={onConnect} className="font-semibold text-indigo-700">Sign in for voice correction</button>
       </div>}
       <fieldset disabled={busy} className="flex flex-wrap gap-4 disabled:opacity-50">

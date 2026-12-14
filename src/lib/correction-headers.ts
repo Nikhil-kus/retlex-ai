@@ -26,7 +26,11 @@ export async function correctionHeaders(shopId: string, catalog: Product[], cand
   await auth.authStateReady();
   if (!auth.currentUser) throw new Error('Sign in to your shop to use voice correction.');
   const identity = await auth.currentUser.getIdTokenResult();
-  if (!await hasShopAccess(identity, auth.currentUser.uid, shopId)) throw new Error('Sign in with an account authorized for this shop.');
+  // The correction endpoint verifies this token and the requested shop on
+  // every request. Avoid an extra /api/shops round trip before each audio clip.
+  if (identity.claims.shopId !== undefined && identity.claims.shopId !== shopId) {
+    throw new Error('Sign in with an account authorized for this shop.');
+  }
   return {
     'Content-Type': 'audio/wav',
     Authorization: 'Bearer ' + identity.token,
