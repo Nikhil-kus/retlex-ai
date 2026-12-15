@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { buildVoskGrammar } from '@/lib/vosk-grammar';
 import { loadVosk, VoskRecognition, type LoadProgress, type VoskResources } from '@/lib/vosk-runtime';
 import type { VoiceProduct } from '@/lib/voice-product-matcher';
@@ -79,8 +79,8 @@ export function useVoiceEngine(products: readonly VoiceProduct[]) {
   return { engine, setEngine, android, androidAutomatic, setAndroidAutomatic, resources, progress, message, grammar, prepare, cancel, restore, createRecognition };
 }
 
-export default function VoiceEngineControl({ voice, busy, onRestore, onConnect }: {
-  voice: ReturnType<typeof useVoiceEngine>; busy: boolean; onRestore: () => void; onConnect: () => void;
+export default function VoiceEngineControl({ voice, busy, onRestore, onConnect, experimentalControls }: {
+  voice: ReturnType<typeof useVoiceEngine>; busy: boolean; onRestore: () => void; onConnect: () => void; experimentalControls?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
   return <div className="min-w-0 shrink-0 border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs">
@@ -91,6 +91,7 @@ export default function VoiceEngineControl({ voice, busy, onRestore, onConnect }
     </button>
     {expanded && <div id="voice-engine-settings" className="mt-2 max-h-[38vh] space-y-3 overflow-y-auto pb-2">
       <p className="text-slate-600">Compare Hindi voice recognition using your store inventory. Review every product and quantity before adding to a bill.</p>
+      {experimentalControls}
       {voice.engine === 'browser' && <div>
         {voice.android ? <>
           <p className="text-slate-700">Original voice recognition uses the microphone on its own. For an unclear product, hold that product’s card to correct it using Gnani.</p>

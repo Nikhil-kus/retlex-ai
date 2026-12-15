@@ -1,0 +1,36 @@
+import { catalogue } from '../../src/lib/intelligence/fixtures';
+import { loadMemory, updateMemory, resetMemory, exportMemory, importMemory } from '../../src/lib/intelligence/storage';
+import { scopeKey, learn, type Evidence } from '../../src/lib/intelligence/memory';
+import type { Analysis } from '../../src/lib/intelligence/nlu';
+import type { WorkerInput } from '../../src/lib/intelligence/worker';
+const output=document.querySelector('pre')!;
+const assert=(condition:unknown,message:string)=>{if(!condition)throw new Error(message);};
+(async()=>{
+ const scope=scopeKey({shopId:'synthetic-shop',userId:'synthetic-user'}),other=scopeKey({shopId:'synthetic-shop',userId:'other-user'});
+ await resetMemory(scope);await resetMemory(other);
+ const event=(id:string):Evidence=>({eventId:id,scope,provider:'browser',word:'Kolkata',productId:'colgate',method:'hold',candidateIds:[]});
+ await updateMemory(scope,m=>learn(m,'r1',[event('e1')],new Set(['colgate'])));
+ await updateMemory(scope,m=>learn(m,'r2',[event('e2')],new Set(['colgate'])));
+ const persisted=await loadMemory(scope);
+ assert(persisted.preferences[0]?.count===2,'IndexedDB memory did not survive reopening');
+ assert((await loadMemory(other)).preferences.length===0,'Scope isolation failed');
+ const json=await exportMemory(scope);await resetMemory(scope);await importMemory(scope,json);
+ assert((await loadMemory(scope)).preferences[0]?.count===2,'Export/import failed');
+ const embedded=document.querySelector('#worker-source')?.textContent;
+ const workerUrl=embedded?URL.createObjectURL(new Blob([embedded],{type:'application/javascript'})):'/worker.js';
+ const worker=new Worker(workerUrl);
+ const receive=(request:WorkerInput)=>new Promise<{id:string;result:Analysis}>((resolve,reject)=>{
+   const timeout=setTimeout(()=>reject(new Error('Worker timed out')),8000);
+   worker.onmessage=e=>{clearTimeout(timeout);resolve(e.data);};worker.onerror=e=>{clearTimeout(timeout);reject(new Error(e.message));};worker.postMessage(request);
+ });
+ worker.postMessage({kind:'init',catalogue} satisfies WorkerInput);
+ const context={billId:'draft',utteranceId:'utterance',items:[]};
+ const response=await receive({kind:'analyze',id:'req1',transcript:'Kolkata',provider:'browser',memory:persisted,correction:true,context});
+ assert(response.id==='req1'&&response.result.products[0].candidates.some(c=>c.id==='colgate'&&c.source==='learned'),'Worker learned mapping failed');
+ assert(!response.result.products[0].matchedId,'Learned candidate became automatic');
+ const response2=await receive({kind:'analyze',id:'req2',transcript:'do kilo chawal',provider:'browser',memory:persisted,correction:true,context});
+ assert(response2.id==='req2'&&response2.result.products[0].matchedId==='rice','Worker standard result failed');
+ worker.terminate();if(embedded)URL.revokeObjectURL(workerUrl);await resetMemory(scope);await resetMemory(other);
+ output.textContent='PASS: IndexedDB persistence, scope isolation, export/import, actual Web Worker inference, learned advisory candidate, normal billing candidate.';
+ document.title='PASS';
+})().catch(e=>{output.textContent='FAIL: '+e.message;document.title='FAIL';});

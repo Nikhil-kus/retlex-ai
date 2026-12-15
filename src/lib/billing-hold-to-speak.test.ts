@@ -27,6 +27,7 @@ function setup() {
   const unchanged = { name: 'Existing', productId: 'existing', quantity: 1 };
   const original = { name: 'wrong name', productId: null, price: 0, quantity: 3, unit: 'pc', parsedQty: 3, parsedUnit: 'pc', hasExplicitQty: true };
   const scope: any = {
+      intelligence: { flags: { enabled: false }, rank: (_item:any, suggestions:any) => suggestions, mark: (_original:any, chosen:any) => chosen, markProvider: (card:any) => card, capture: () => null, commit: () => {} },
     releaseTimerRef: { current: null },
     setTimeout: (callback: () => void, ms: number) => {
       const id = ++nextTimer;

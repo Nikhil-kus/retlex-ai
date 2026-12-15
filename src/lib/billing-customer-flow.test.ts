@@ -33,6 +33,7 @@ for (const page of ['billing', 'customer']) {
     let collapsed = false;
     const whatsapp: { phone: string; message: string }[] = [];
     const scope: any = {
+      intelligence: { flags: { enabled: false }, rank: (_item:any, suggestions:any) => suggestions, mark: (_original:any, chosen:any) => chosen, markProvider: (card:any) => card, capture: () => null, commit: () => {} },
       demo: false,
       cart: [{ productId: 'tea', name: 'Tea', quantity: 1, price: 20, unit: 'pc' }],
       customerInfo: { name: '', phone: '', status: 'PAID', paymentMethod: 'CASH' },

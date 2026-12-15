@@ -8,6 +8,8 @@ import { createVoiceProductMatcher, normalizeVoiceName, voiceQuantityForProduct,
 import { parseVoiceItems } from '@/lib/voice-parser';
 import { canCorrectProductByVoice } from '@/lib/voice-review';
 import { startAutomaticReview } from '@/lib/automatic-review';
+import { useIntelligence } from '@/lib/intelligence/use-intelligence';
+import { IntelligenceControls, IntelligencePreview } from '@/lib/intelligence/controls';
 import { correctionHeaders, signInForCorrection } from '@/lib/correction-headers';
 import { startCorrectionRecording } from '@/lib/correction-recording';
 
@@ -453,8 +455,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     };
   };
 
-  const getSuggestions = (item: any) => suggestionsRef.current?.suggest(item)
-    || { brandVariants: [], sizeVariants: [] };
+  const getSuggestions = (item: any) => intelligence.rank(item, suggestionsRef.current?.suggest(item) || { brandVariants: [], sizeVariants: [] }, voiceEngine.engine);
 
   const getSizeVariantsForBrand = (product: any) => product
     ? suggestionsRef.current?.sizes(product) || [] : [];
@@ -533,8 +534,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         replacement = { ...replacement, ...converted, parsedQty: quantity, parsedUnit: unit,
           hasExplicitQty: original.hasExplicitQty, packetCount: original.packetCount };
       }
-      const updated = { ...replacement, voiceId: original.voiceId, voiceRevision: crypto.randomUUID(),
-        voiceStatus: 'Corrected by Gnani', suggestions: getSuggestions(replacement) };
+      const updated = intelligence.mark(original, { ...replacement, voiceId: original.voiceId, voiceRevision: crypto.randomUUID(),
+        voiceStatus: 'Corrected by Gnani', suggestions: getSuggestions(replacement) }, 'hold', result.transcript, voiceEngine.engine);
       const apply = replace(updated);
       baseReviewItemsRef.current = baseReviewItemsRef.current.map(apply);
       setReviewItems(items => items.map(apply));
@@ -623,7 +624,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     const automatic = voiceEngine.engine === 'browser' && (!android || voiceEngine.androidAutomatic) ? startAutomaticReview(request.signal,
       text => processVoiceTextToItems(text).items, upload,
       (original, replacement) => {
-        const updated = { ...replacement, suggestions: getSuggestions(replacement) };
+        const next = { ...replacement, suggestions: getSuggestions(replacement) };
+        const updated = replacement.productId && replacement.productId !== original.productId ? intelligence.mark(original, next, 'fallback', replacement.spokenWord, 'browser') : next;
         const replace = (item: typeof original) => !request.signal.aborted && item.voiceId === original.voiceId &&
           item.voiceRevision === original.voiceRevision ? updated : item;
         baseReviewItemsRef.current = baseReviewItemsRef.current.map(replace);
@@ -809,7 +811,12 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                 // ── TIMING: setState ──────────────────────────────────────────
                 const _tSetState = performance.now();
                 const baseCount = baseReviewItemsRef.current.length;
-                setReviewItems(automatic ? [...finalItems.slice(0, baseCount), ...automatic.cards(finalItems.slice(baseCount))] : finalItems);
+                if (intelligence.flags.enabled) {
+                  const observed = finalItems.slice(baseCount).map(item => intelligence.markProvider(item, voiceEngine.engine));
+                  setReviewItems([...finalItems.slice(0, baseCount), ...(automatic ? automatic.cards(observed) : observed)]);
+                } else {
+                  setReviewItems(automatic ? [...finalItems.slice(0, baseCount), ...automatic.cards(finalItems.slice(baseCount))] : finalItems);
+                }
                 setIsReviewing(true);
                 const _tSetStateEnd = performance.now();
 
@@ -1060,6 +1067,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const [productEditor, setProductEditor] = useState<{ product: any | null } | null>(null);
   const [mode, setMode] = useState<'MANUAL' | 'OCR' | 'PENDING'>('OCR');
   const voiceEngine = useVoiceEngine(catalog);
+  const intelligence = useIntelligence(shop.id, catalog);
   const connectVoice = async () => {
     try {
       await signInForCorrection(shop.id);
@@ -1130,6 +1138,13 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [reviewItems, setReviewItems] = useState<any[]>([]);
   const [isReviewing, setIsReviewing] = useState(false);
+  // Passive analysis begins after primary recognition updates the UI.
+  const intelligenceKey = intelligence.flags.enabled ? JSON.stringify([finalTranscript, cart.map(i=>[i.productId,i.quantity,i.unit]), reviewItems.map(i=>[i.voiceId,i.voiceRevision,i.productId,i.quantity,i.unit])]) : '';
+  useEffect(() => {
+    if (intelligence.flags.enabled && !isListening && finalTranscript) {
+      intelligence.observe(finalTranscript, voiceEngine.engine, intelligenceKey, cart.filter(i=>i.productId).map(i=>({id:i.productId,quantity:i.quantity,unit:i.unit})));
+    }
+  }, [finalTranscript, isListening, intelligence.flags.enabled, intelligence.scope]);
   const [showCartSheet, setShowCartSheet] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -1444,6 +1459,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     if (cart.length === 0) return alert('Cart is empty!');
     if (savingBill) return;
     setSavingBill(true);
+    const learningDraft = intelligence.capture(cart);
 
     const payload = {
       shopId: shop.id,
@@ -1463,6 +1479,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         }),
         notify: openWhatsAppChat,
       });
+      intelligence.commit(result.receipt.id, learningDraft);
       setCart([]);
       setCustomerInfo({ name: '', phone: '', paymentMethod: 'CASH', status: 'PAID' });
       setMode('PENDING');
@@ -1588,7 +1605,9 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
 
       {/* Main Panel — fills full height, voice button floats over the bottom */}
       <div className="flex-1 flex flex-col min-h-0">
-        <VoiceEngineControl voice={voiceEngine} busy={isListening} onConnect={connectVoice} onRestore={restoreCurrentRecognition} />
+        <VoiceEngineControl voice={voiceEngine} busy={isListening} onConnect={connectVoice} onRestore={restoreCurrentRecognition}
+          experimentalControls={<IntelligenceControls engine={intelligence} busy={isListening} />} />
+        {intelligence.flags.enabled && !isListening && mode === 'OCR' && <IntelligencePreview engine={intelligence} revision={intelligenceKey} />}
         <div className="bg-white overflow-hidden flex flex-col flex-1 min-h-0">
           {/* Swipeable slider - 3 panels side by side */}
           <div className="overflow-hidden flex-1" style={{minHeight: 0}}>
@@ -1951,7 +1970,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                                           onClick={() => {
                                             const overrides = buildOverrides(sug);
                                             if (item.aiLabel) { itemOverridesRef.current[item.aiLabel] = overrides; }
-                                            const newItems = [...reviewItems]; newItems[idx] = { ...newItems[idx], ...overrides, voiceRevision: undefined, voiceStatus: undefined, suggestions: getSuggestions({ ...newItems[idx], ...overrides }) };
+                                            const newItems = [...reviewItems]; newItems[idx] = intelligence.mark(item, { ...newItems[idx], ...overrides, voiceRevision: undefined, voiceStatus: undefined, suggestions: getSuggestions({ ...newItems[idx], ...overrides }) }, 'selection', undefined, voiceEngine.engine);
                                             setReviewItems(newItems);
                                             setSelectedBrandPerItem(prev => { const n = {...prev}; delete n[idx]; return n; });
                                             setOpenSuggestionIdx(null);
@@ -2000,11 +2019,11 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                                             const overrides = buildOverrides(sug);
                                             if (item.aiLabel) { itemOverridesRef.current[item.aiLabel] = overrides; }
                                             const newItems = [...reviewItems];
-                                            newItems[idx] = {
+                                            newItems[idx] = intelligence.mark(item, {
                                               ...newItems[idx],
                                               ...overrides, voiceRevision: undefined, voiceStatus: undefined,
                                               suggestions: getSuggestions({ ...newItems[idx], ...overrides })
-                                            };
+                                            }, 'selection', undefined, voiceEngine.engine);
                                             setReviewItems(newItems);
                                             // Close suggestion panel after selection
                                             setOpenSuggestionIdx(null);
