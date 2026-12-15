@@ -1,0 +1,556 @@
+{
+  "selected": "attention",
+  "teacher": {
+    "id": "sentence-transformers/paraphrase-multilingual-MiniLM-L12-v2",
+    "examples": 960,
+    "selected": false
+  },
+  "candidates": {
+    "attention": {
+      "validation": {
+        "entity_micro_f1": 0.8028900795583699,
+        "exact_tag_sequence": 0.30317460317460315,
+        "exact_multilabel_intent": 0.7904761904761904,
+        "tags": {
+          "PRODUCT": {
+            "precision": 0.6556221360592175,
+            "recall": 0.9820485744456178,
+            "f1": 0.7863031071655041,
+            "support": 1894
+          },
+          "QUANTITY": {
+            "precision": 0.9789156626506024,
+            "recall": 0.5952380952380952,
+            "f1": 0.7403189066059226,
+            "support": 546
+          },
+          "UNIT": {
+            "precision": 0.9873949579831933,
+            "recall": 0.7298136645962733,
+            "f1": 0.8392857142857143,
+            "support": 322
+          },
+          "NAME": {
+            "precision": 0.6057692307692307,
+            "recall": 0.5,
+            "f1": 0.5478260869565217,
+            "support": 126
+          },
+          "ADDRESS": {
+            "precision": 0.3076923076923077,
+            "recall": 0.1791044776119403,
+            "f1": 0.22641509433962265,
+            "support": 67
+          },
+          "PHONE": {
+            "precision": 1.0,
+            "recall": 0.9473684210526315,
+            "f1": 0.972972972972973,
+            "support": 304
+          },
+          "FILLER": {
+            "precision": 0.988795518207283,
+            "recall": 0.7798232695139912,
+            "f1": 0.8719637710992177,
+            "support": 1358
+          },
+          "INSTRUCTION": {
+            "precision": 0.9314285714285714,
+            "recall": 0.6463124504361618,
+            "f1": 0.7631086142322098,
+            "support": 1261
+          },
+          "NEGATION": {
+            "precision": 0.989010989010989,
+            "recall": 1.0,
+            "f1": 0.994475138121547,
+            "support": 90
+          },
+          "VARIANT": {
+            "precision": 0.759493670886076,
+            "recall": 1.0,
+            "f1": 0.8633093525179856,
+            "support": 180
+          },
+          "PAYMENT": {
+            "precision": 0.45,
+            "recall": 1.0,
+            "f1": 0.6206896551724138,
+            "support": 18
+          },
+          "REFERENCE": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "support": 0
+          }
+        }
+      },
+      "epochs": 6,
+      "examples_per_epoch": 25000
+    },
+    "cnn": {
+      "validation": {
+        "entity_micro_f1": 0.7796995533901746,
+        "exact_tag_sequence": 0.30317460317460315,
+        "exact_multilabel_intent": 0.8,
+        "tags": {
+          "PRODUCT": {
+            "precision": 0.624451198919284,
+            "recall": 0.9762407602956705,
+            "f1": 0.7616889804325437,
+            "support": 1894
+          },
+          "QUANTITY": {
+            "precision": 0.9510869565217391,
+            "recall": 0.6410256410256411,
+            "f1": 0.7658643326039387,
+            "support": 546
+          },
+          "UNIT": {
+            "precision": 0.991701244813278,
+            "recall": 0.7422360248447205,
+            "f1": 0.8490230905861457,
+            "support": 322
+          },
+          "NAME": {
+            "precision": 0.6060606060606061,
+            "recall": 0.31746031746031744,
+            "f1": 0.4166666666666667,
+            "support": 126
+          },
+          "ADDRESS": {
+            "precision": 0.19047619047619047,
+            "recall": 0.1791044776119403,
+            "f1": 0.18461538461538463,
+            "support": 67
+          },
+          "PHONE": {
+            "precision": 1.0,
+            "recall": 0.9407894736842105,
+            "f1": 0.9694915254237289,
+            "support": 304
+          },
+          "FILLER": {
+            "precision": 0.9935483870967742,
+            "recall": 0.6804123711340206,
+            "f1": 0.8076923076923077,
+            "support": 1358
+          },
+          "INSTRUCTION": {
+            "precision": 0.9155405405405406,
+            "recall": 0.6447264076130056,
+            "f1": 0.7566309911586785,
+            "support": 1261
+          },
+          "NEGATION": {
+            "precision": 1.0,
+            "recall": 1.0,
+            "f1": 1.0,
+            "support": 90
+          },
+          "VARIANT": {
+            "precision": 0.8450704225352113,
+            "recall": 1.0,
+            "f1": 0.916030534351145,
+            "support": 180
+          },
+          "PAYMENT": {
+            "precision": 0.4186046511627907,
+            "recall": 1.0,
+            "f1": 0.5901639344262295,
+            "support": 18
+          },
+          "REFERENCE": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "support": 0
+          }
+        }
+      },
+      "epochs": 2,
+      "examples_per_epoch": 25000
+    },
+    "bilstm": {
+      "validation": {
+        "entity_micro_f1": 0.7701560468140443,
+        "exact_tag_sequence": 0.24444444444444444,
+        "exact_multilabel_intent": 0.6349206349206349,
+        "tags": {
+          "PRODUCT": {
+            "precision": 0.6963391136801541,
+            "recall": 0.954065469904963,
+            "f1": 0.8050790822009356,
+            "support": 1894
+          },
+          "QUANTITY": {
+            "precision": 0.9076433121019108,
+            "recall": 0.521978021978022,
+            "f1": 0.6627906976744186,
+            "support": 546
+          },
+          "UNIT": {
+            "precision": 0.9692982456140351,
+            "recall": 0.6863354037267081,
+            "f1": 0.8036363636363636,
+            "support": 322
+          },
+          "NAME": {
+            "precision": 0.24081632653061225,
+            "recall": 0.46825396825396826,
+            "f1": 0.31805929919137466,
+            "support": 126
+          },
+          "ADDRESS": {
+            "precision": 0.18055555555555555,
+            "recall": 0.19402985074626866,
+            "f1": 0.18705035971223022,
+            "support": 67
+          },
+          "PHONE": {
+            "precision": 0.9125874125874126,
+            "recall": 0.8585526315789473,
+            "f1": 0.8847457627118644,
+            "support": 304
+          },
+          "FILLER": {
+            "precision": 0.9463781749764817,
+            "recall": 0.7407952871870398,
+            "f1": 0.8310615448161917,
+            "support": 1358
+          },
+          "INSTRUCTION": {
+            "precision": 0.875531914893617,
+            "recall": 0.6526566217287867,
+            "f1": 0.7478418900499773,
+            "support": 1261
+          },
+          "NEGATION": {
+            "precision": 0.9213483146067416,
+            "recall": 0.9111111111111111,
+            "f1": 0.9162011173184358,
+            "support": 90
+          },
+          "VARIANT": {
+            "precision": 0.5901639344262295,
+            "recall": 1.0,
+            "f1": 0.7422680412371134,
+            "support": 180
+          },
+          "PAYMENT": {
+            "precision": 1.0,
+            "recall": 0.05555555555555555,
+            "f1": 0.10526315789473684,
+            "support": 18
+          },
+          "REFERENCE": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "support": 0
+          }
+        }
+      },
+      "epochs": 1,
+      "examples_per_epoch": 8000
+    },
+    "distilled_attention": {
+      "validation": {
+        "entity_micro_f1": 0.78412233609891,
+        "exact_tag_sequence": 0.3111111111111111,
+        "exact_multilabel_intent": 0.7476190476190476,
+        "tags": {
+          "PRODUCT": {
+            "precision": 0.628032345013477,
+            "recall": 0.9841605068637803,
+            "f1": 0.7667626491155903,
+            "support": 1894
+          },
+          "QUANTITY": {
+            "precision": 0.9305555555555556,
+            "recall": 0.6135531135531136,
+            "f1": 0.739514348785872,
+            "support": 546
+          },
+          "UNIT": {
+            "precision": 0.9846153846153847,
+            "recall": 0.7950310559006211,
+            "f1": 0.8797250859106529,
+            "support": 322
+          },
+          "NAME": {
+            "precision": 0.5327102803738317,
+            "recall": 0.4523809523809524,
+            "f1": 0.4892703862660944,
+            "support": 126
+          },
+          "ADDRESS": {
+            "precision": 0.24242424242424243,
+            "recall": 0.11940298507462686,
+            "f1": 0.16,
+            "support": 67
+          },
+          "PHONE": {
+            "precision": 0.9953271028037384,
+            "recall": 0.7006578947368421,
+            "f1": 0.8223938223938224,
+            "support": 304
+          },
+          "FILLER": {
+            "precision": 0.9941002949852508,
+            "recall": 0.7444771723122239,
+            "f1": 0.8513684210526316,
+            "support": 1358
+          },
+          "INSTRUCTION": {
+            "precision": 0.9494584837545126,
+            "recall": 0.6256938937351308,
+            "f1": 0.754302103250478,
+            "support": 1261
+          },
+          "NEGATION": {
+            "precision": 0.9574468085106383,
+            "recall": 1.0,
+            "f1": 0.9782608695652174,
+            "support": 90
+          },
+          "VARIANT": {
+            "precision": 0.8523809523809524,
+            "recall": 0.9944444444444445,
+            "f1": 0.9179487179487179,
+            "support": 180
+          },
+          "PAYMENT": {
+            "precision": 0.5294117647058824,
+            "recall": 1.0,
+            "f1": 0.6923076923076923,
+            "support": 18
+          },
+          "REFERENCE": {
+            "precision": 0.0,
+            "recall": 0.0,
+            "f1": 0.0,
+            "support": 0
+          }
+        }
+      }
+    }
+  },
+  "heldout_float": {
+    "entity_micro_f1": 0.8243019749002821,
+    "exact_tag_sequence": 0.3580952380952381,
+    "exact_multilabel_intent": 0.8371428571428572,
+    "tags": {
+      "PRODUCT": {
+        "precision": 0.7386010981141083,
+        "recall": 0.9881826892366656,
+        "f1": 0.8453551912568306,
+        "support": 3131
+      },
+      "QUANTITY": {
+        "precision": 0.9610655737704918,
+        "recall": 0.7339593114241002,
+        "f1": 0.8322981366459627,
+        "support": 639
+      },
+      "UNIT": {
+        "precision": 0.9519832985386222,
+        "recall": 0.8085106382978723,
+        "f1": 0.8744007670182167,
+        "support": 564
+      },
+      "NAME": {
+        "precision": 0.2714285714285714,
+        "recall": 0.1310344827586207,
+        "f1": 0.17674418604651163,
+        "support": 290
+      },
+      "ADDRESS": {
+        "precision": 0.4406779661016949,
+        "recall": 0.12745098039215685,
+        "f1": 0.19771863117870722,
+        "support": 204
+      },
+      "PHONE": {
+        "precision": 0.8787878787878788,
+        "recall": 1.0,
+        "f1": 0.9354838709677419,
+        "support": 464
+      },
+      "FILLER": {
+        "precision": 0.9826139088729017,
+        "recall": 0.7691224777099953,
+        "f1": 0.8628586470123717,
+        "support": 2131
+      },
+      "INSTRUCTION": {
+        "precision": 0.8700673724735323,
+        "recall": 0.7644820295983087,
+        "f1": 0.8138645059644385,
+        "support": 2365
+      },
+      "NEGATION": {
+        "precision": 0.8287292817679558,
+        "recall": 1.0,
+        "f1": 0.9063444108761329,
+        "support": 150
+      },
+      "VARIANT": {
+        "precision": 0.6696428571428571,
+        "recall": 1.0,
+        "f1": 0.8021390374331551,
+        "support": 300
+      },
+      "PAYMENT": {
+        "precision": 0.8787878787878788,
+        "recall": 1.0,
+        "f1": 0.9354838709677419,
+        "support": 29
+      },
+      "REFERENCE": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 0
+      }
+    }
+  },
+  "heldout_int8": {
+    "entity_micro_f1": 0.8251775464539353,
+    "exact_tag_sequence": 0.36,
+    "exact_multilabel_intent": 0.84,
+    "tags": {
+      "PRODUCT": {
+        "precision": 0.7399521531100478,
+        "recall": 0.9878633024592782,
+        "f1": 0.8461222814936398,
+        "support": 3131
+      },
+      "QUANTITY": {
+        "precision": 0.9670103092783505,
+        "recall": 0.7339593114241002,
+        "f1": 0.8345195729537367,
+        "support": 639
+      },
+      "UNIT": {
+        "precision": 0.9519832985386222,
+        "recall": 0.8085106382978723,
+        "f1": 0.8744007670182167,
+        "support": 564
+      },
+      "NAME": {
+        "precision": 0.27007299270072993,
+        "recall": 0.12758620689655173,
+        "f1": 0.17330210772833723,
+        "support": 290
+      },
+      "ADDRESS": {
+        "precision": 0.4262295081967213,
+        "recall": 0.12745098039215685,
+        "f1": 0.19622641509433963,
+        "support": 204
+      },
+      "PHONE": {
+        "precision": 0.8787878787878788,
+        "recall": 1.0,
+        "f1": 0.9354838709677419,
+        "support": 464
+      },
+      "FILLER": {
+        "precision": 0.9826451226810293,
+        "recall": 0.7705302674800563,
+        "f1": 0.8637559179379274,
+        "support": 2131
+      },
+      "INSTRUCTION": {
+        "precision": 0.870148538572113,
+        "recall": 0.7678646934460888,
+        "f1": 0.8158131176999102,
+        "support": 2365
+      },
+      "NEGATION": {
+        "precision": 0.8287292817679558,
+        "recall": 1.0,
+        "f1": 0.9063444108761329,
+        "support": 150
+      },
+      "VARIANT": {
+        "precision": 0.6696428571428571,
+        "recall": 1.0,
+        "f1": 0.8021390374331551,
+        "support": 300
+      },
+      "PAYMENT": {
+        "precision": 0.8529411764705882,
+        "recall": 1.0,
+        "f1": 0.9206349206349206,
+        "support": 29
+      },
+      "REFERENCE": {
+        "precision": 0.0,
+        "recall": 0.0,
+        "f1": 0.0,
+        "support": 0
+      }
+    }
+  },
+  "json_bytes": 195477,
+  "int8_bytes": 145300,
+  "dataset": {
+    "schema": "retlex-retail-2026-12-v2",
+    "seed": 28419,
+    "source": "Retlex checked-in read-only catalogue snapshot + curated glossary + synthetic utterances",
+    "splits": {
+      "train": {
+        "examples": 25000,
+        "categories": {
+          "order": 5000,
+          "customer": 3000,
+          "mixed": 5000,
+          "asr": 5000,
+          "correction": 2000,
+          "variant": 3000,
+          "chatter": 2000
+        },
+        "product_families": 384,
+        "sha256": "b47746a180dd8991a5939cc03c256354dff9f77ae6c59cf4085872c9b61be3d1"
+      },
+      "validation": {
+        "examples": 630,
+        "categories": {
+          "order": 90,
+          "customer": 90,
+          "mixed": 90,
+          "asr": 90,
+          "correction": 90,
+          "variant": 90,
+          "chatter": 90
+        },
+        "product_families": 52,
+        "sha256": "319bc90750552eee689f4b37d91184fff8767669a438ef4012e9d81df0979d50"
+      },
+      "heldout": {
+        "examples": 1050,
+        "categories": {
+          "order": 150,
+          "customer": 150,
+          "mixed": 150,
+          "asr": 150,
+          "correction": 150,
+          "variant": 150,
+          "chatter": 150
+        },
+        "product_families": 97,
+        "sha256": "fe009cc29881f39b869a748f6d49bfafce7fe2c4847e502df994dee42b5825a3"
+      }
+    },
+    "knowledge": {
+      "rows": 750,
+      "unique_names": 745,
+      "unique_aliases": 515,
+      "mapped_brands": 23,
+      "categories": 32
+    }
+  }
+}

@@ -11,6 +11,7 @@ import { startAutomaticReview } from '@/lib/automatic-review';
 import { useIntelligence } from '@/lib/intelligence/use-intelligence';
 import { IntelligenceControls, IntelligencePreview, type IntelligenceTrace } from '@/lib/intelligence/controls';
 import { partitionTranscript, applyEmptyCustomer, type CustomerFields } from '@/lib/intelligence/coordinator';
+import { attachContextualSuggestions } from '@/lib/intelligence/v2/catalogue-reconciliation';
 import { correctionHeaders, signInForCorrection } from '@/lib/correction-headers';
 import { startCorrectionRecording } from '@/lib/correction-recording';
 
@@ -483,7 +484,12 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     request.signal.addEventListener('abort', () => pendingRequests.current.delete(request), { once: true });
     correctionRef.current = session;
     setCorrectingItemIdx(idx);
-    setVoiceMessage('');
+    setVoiceMessage('Starting correction microphone…');
+    void recording.initialized?.then(() => {
+      if (correctionRef.current === session && !request.signal.aborted && recording.track?.()) {
+        setVoiceMessage('Correction microphone ready. Say the product name.');
+      }
+    });
     isListeningRef.current = true;
     setIsListening(true);
 
@@ -584,7 +590,16 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     if (intelligenceEnabled) setIntelligenceKey('');
     let primaryTrace: IntelligenceTrace['primary'] = [];
     let primaryMs = 0;
-    const productText = (text: string) => assistance ? partitionTranscript(text).productText : text;
+    let unconfirmedCards = new Set<any>();
+    const productText = (text: string) => {
+      if (!assistance) return text;
+      const residual = intelligence.flags.customerExtraction === false ? text : partitionTranscript(text).productText;
+      // A spoken exclusion is an instruction to leave this item out of the current
+      // utterance. The user's confirmed cart and earlier review cards stay intact.
+      if (intelligence.flags.contextual && intelligence.flags.productCoordination &&
+          /^(?!.*[,;]|.*\b(?:aur|and)\b|.*और).+\s+(?:mat\s+(?:daalna|dalna|lagana)|मत\s+(?:डालना|लगाना))[.!?।\s]*$/iu.test(residual)) return '';
+      return residual;
+    };
 
     baseReviewItemsRef.current = [...reviewItems];
     itemOverridesRef.current = {};
@@ -622,10 +637,19 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       if (!intelligenceEnabled || request.signal.aborted || automaticRef.current !== request || !text.trim()) return;
       const start = performance.now();
       const parsed = partitionTranscript(text);
-      const result = assistance && intelligence.isAssistanceEnabled() && customerRevisionRef.current === customerRevision
+      const result = assistance && intelligence.flags.customerExtraction !== false && intelligence.isAssistanceEnabled() && customerRevisionRef.current === customerRevision
         ? applyIntelligenceCustomer(parsed.customer) : {applied:[],conflicts:Object.keys(parsed.customer)};
       setIntelligenceKey(id);
-      intelligence.observe(text, provider, id, cart.filter(i=>i.productId).map(i=>({id:i.productId,quantity:i.quantity,unit:i.unit})));
+      intelligence.observe(text, provider, id, cart.filter(i=>i.productId).map(i=>({id:i.productId,quantity:i.quantity,unit:i.unit})), analysis => {
+        if(request.signal.aborted || automaticRef.current !== request || customerRevisionRef.current !== customerRevision || !intelligence.isAssistanceEnabled()) return;
+        const resolved=analysis.contextual?.customer;
+        // Worker values are admitted only after deterministic validation in the worker.
+        if(resolved)applyIntelligenceCustomer(resolved);
+        if(intelligence.flags.productCoordination&&analysis.contextual&&unconfirmedCards.size){
+          const proposals=analysis.contextual.products;
+          if(proposals.length)setReviewItems(items=>attachContextualSuggestions(items,unconfirmedCards,proposals,catalog));
+        }
+      });
       if (intelligence.debug) setIntelligenceTrace({transcript:text,provider,productText:parsed.productText,spans:parsed.spans,primary:primaryTrace,
         applied:result.applied,conflicts:result.conflicts,primaryMs,coordinatorMs:performance.now()-start});
     };
@@ -755,6 +779,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
             // provisional results, never earlier confirmed or reviewed product cards.
             if (assistance && !routed.trim()) {
               automatic?.cards([]);
+              unconfirmedCards = new Set();
               setReviewItems([...baseReviewItemsRef.current]);
               setIsReviewing(baseReviewItemsRef.current.length > 0);
             }
@@ -850,7 +875,9 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                 const baseCount = baseReviewItemsRef.current.length;
                 if (intelligence.flags.enabled) {
                   const observed = finalItems.slice(baseCount).map(item => intelligence.markProvider(item, voiceEngine.engine));
-                  setReviewItems([...finalItems.slice(0, baseCount), ...(automatic ? automatic.cards(observed) : observed)]);
+                  const freshCards=automatic ? automatic.cards(observed) : observed;
+                  if(intelligence.flags.contextual&&intelligence.flags.productCoordination) unconfirmedCards=new Set(freshCards);
+                  setReviewItems([...finalItems.slice(0, baseCount), ...freshCards]);
                 } else {
                   setReviewItems(automatic ? [...finalItems.slice(0, baseCount), ...automatic.cards(finalItems.slice(baseCount))] : finalItems);
                 }
@@ -1665,9 +1692,9 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
           (customerInfo.name || customerInfo.phone || customerInfo.address) && <div className="mx-3 my-1 rounded-lg border border-indigo-200 bg-indigo-50 p-2 text-xs">
           <p className="font-semibold text-indigo-900">Customer draft (not saved)</p>
           <div className="grid grid-cols-2 gap-1 mt-1">
-            <input aria-label="Draft customer name" placeholder="Customer name" value={customerInfo.name} disabled={savingBill} onChange={e=>setCustomerInfo({...customerInfo,name:e.target.value})} className="min-w-0 rounded border bg-white p-1.5"/>
-            <input aria-label="Draft mobile number" placeholder="Mobile number" value={customerInfo.phone} disabled={savingBill} inputMode="numeric" maxLength={10} onChange={e=>setCustomerInfo({...customerInfo,phone:e.target.value.replace(/\D/g,'').slice(0,10)})} className="min-w-0 rounded border bg-white p-1.5"/>
-            <input aria-label="Draft customer address" placeholder="Address" value={customerInfo.address} disabled={savingBill} maxLength={160} onChange={e=>setCustomerInfo({...customerInfo,address:e.target.value})} className="col-span-2 rounded border bg-white p-1.5"/>
+            <input aria-label="Draft customer name" placeholder="Customer name" value={customerInfo.name} disabled={savingBill} onChange={e=>setCustomerInfo({...customerInfo,name:e.target.value})} className="min-w-0 rounded border border-indigo-200 bg-white p-1.5 text-slate-950 placeholder:text-slate-600 disabled:bg-slate-100 disabled:text-slate-700"/>
+            <input aria-label="Draft mobile number" placeholder="Mobile number" value={customerInfo.phone} disabled={savingBill} inputMode="numeric" maxLength={10} onChange={e=>setCustomerInfo({...customerInfo,phone:e.target.value.replace(/\D/g,'').slice(0,10)})} className="min-w-0 rounded border border-indigo-200 bg-white p-1.5 text-slate-950 placeholder:text-slate-600 disabled:bg-slate-100 disabled:text-slate-700"/>
+            <input aria-label="Draft customer address" placeholder="Address or locality" value={customerInfo.address} disabled={savingBill} maxLength={160} onChange={e=>setCustomerInfo({...customerInfo,address:e.target.value})} className="col-span-2 min-w-0 rounded border border-indigo-200 bg-white p-1.5 text-slate-950 placeholder:text-slate-600 disabled:bg-slate-100 disabled:text-slate-700"/>
           </div><p className="text-slate-500 mt-1">Review details before generating a bill. Existing fields are never overwritten by speech.</p>
         </div>}
         {intelligence.flags.enabled && !isListening && mode === 'OCR' && <IntelligencePreview engine={intelligence} revision={intelligenceKey} />}
@@ -2922,7 +2949,7 @@ function CartBottomSheet({ cart, catalog, totalAmount, customerInfo, showAddress
                   />
                   {(showAddress || customerInfo.address) && <input type="text" aria-label="Customer address" placeholder="Customer address (optional)" maxLength={160} disabled={savingBill}
                     value={customerInfo.address} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>setCustomerInfo({...customerInfo,address:e.target.value})}
-                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm"/>}
+                    className="w-full bg-white text-slate-950 placeholder:text-slate-600 border border-slate-200 rounded-xl px-3 py-2 text-sm"/>}
                   <input
                     type="tel"
                     inputMode="numeric"

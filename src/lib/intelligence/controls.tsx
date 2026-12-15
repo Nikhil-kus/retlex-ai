@@ -13,7 +13,7 @@ export function IntelligenceControls({engine,busy=false,trace}:{engine:ReturnTyp
       className="rounded-md bg-indigo-600 px-3 py-2 font-semibold text-white disabled:opacity-50">Enable Intelligence test</button>
   </div>;
   const toggle=(key:keyof Flags)=>engine.changeFlags({...engine.flags,[key]:!engine.flags[key]});
-  const controls:Array<[keyof Flags,string]>=[['shadow','Shadow only'],['learning','Learn after saved bills'],['correction','Learned speech corrections'],['nlu','Local language analysis'],['assistance','Show suggestions']];
+  const controls:Array<[keyof Flags,string]>=[['shadow','Shadow only'],['learning','Learn after saved bills'],['correction','Learned speech corrections'],['nlu','Local language analysis'],['assistance','Show suggestions'],['contextual','Contextual model (v2)'],['knowledge','Indian product knowledge'],['customerExtraction','Customer draft extraction'],['productCoordination','Coordinate product instructions']];
   return <details className="text-xs mx-3 my-1 rounded-lg border border-slate-200 px-2 py-1">
     <summary className="cursor-pointer font-semibold">Retlex Intelligence • {engine.flags.shadow?'Shadow':'Experimental assistance'} {engine.scope?'':'(sign in required)'}</summary>
     <div className="flex flex-wrap gap-2 py-2">
@@ -39,6 +39,13 @@ export function IntelligenceControls({engine,busy=false,trace}:{engine:ReturnTyp
         <p>Classified spans: {trace.spans.map(s=>s.kind+': '+(s.value||trace.transcript.slice(s.start,s.end))+' (explicit)').join(' / ')||'none'}</p>
         <p>Primary cards: {trace.primary.map(c=>c.name+' x '+c.quantity+' '+c.unit+(c.review?' (review)':'')).join(' / ')||'none'}</p>
         <p>Coordinator: populated {trace.applied.join(', ')||'none'}; preserved/uncertain {trace.conflicts.join(', ')||'none'}; {trace.primaryMs.toFixed(1)} ms primary; {trace.coordinatorMs.toFixed(1)} ms coordination</p></>}
+      {engine.lastAnalysis?.contextualError&&<p>{engine.lastAnalysis.contextualError}</p>}
+      {engine.lastAnalysis?.contextual&&<div>
+        <p>Model {engine.lastAnalysis.contextual.modelVersion}, {engine.lastAnalysis.contextual.ms.toFixed(1)} ms inference, {engine.lastAnalysis.contextual.totalMs.toFixed(1)} ms with catalogue.</p>
+        <p>Contextual intents {engine.lastAnalysis.contextual.intents.map(i=>i.name+' '+Math.round(i.confidence*100)+'%').join(', ')}</p>
+        <p>Contextual spans {engine.lastAnalysis.contextual.spans.map(s=>s.tag+' '+s.text+' '+Math.round(s.confidence*100)+'%').join(' / ')}</p>
+        <p>Product evidence {engine.lastAnalysis.contextual.products.map(p=>p.text+' → '+p.candidates.map(c=>c.name+' ('+c.evidence+')').join(', ')).join(' / ')}</p>
+      </div>}
       {engine.lastAnalysis&&<><p>NLU intent: {engine.lastAnalysis.intent.intent}; classifier margin {engine.lastAnalysis.intent.margin.toFixed(2)}; {engine.lastAnalysis.ms.toFixed(1)} ms</p><p>NLU entities: {JSON.stringify(engine.lastAnalysis.customer)}</p><p>Learned candidates: {engine.lastAnalysis.products.flatMap(p=>p.candidates.filter(c=>c.source==='learned').map(c=>c.name)).join(', ')||'none'}</p></>}
     </div>}
     {message&&<p role="status">{message}</p>}
@@ -47,11 +54,12 @@ export function IntelligenceControls({engine,busy=false,trace}:{engine:ReturnTyp
 export function IntelligencePreview({engine,revision}:{engine:ReturnType<typeof useIntelligence>;revision:string}){
   if(!engine.flags.enabled||engine.flags.shadow||!engine.flags.assistance||engine.preview?.key!==revision)return null;
   const a=engine.preview.analysis;
-  if(!a.products.length&&!Object.keys(a.customer).length&&!a.payment&&a.discount===undefined)return null;
+  if(!a.products.length&&!a.contextual?.products.some(p=>p.candidates.length)&&!Object.keys(a.customer).length&&!a.payment&&a.discount===undefined)return null;
   return <div className="mx-4 my-1 rounded-xl border border-slate-200 bg-slate-50 p-2 text-xs">
     <p className="font-semibold">Intelligence suggestions — review only</p>
     {a.conflict&&<p className="text-amber-800">Check against the current bill. No products, payments or orders are automatically changed.</p>}
     {a.products.map((p,i)=><p key={i}>{p.kind}: {p.quantity} {p.unit} • {p.candidates.map(c=>c.name).join(' / ')||p.spoken}</p>)}
+    {a.contextual?.products.filter(p=>p.candidates.length).map((p,i)=><p key={'v2-'+i}>Contextual match {p.text} · {p.candidates.slice(0,3).map(c=>c.name).join(' / ')}</p>)}
     {a.customer.name&&<p>Customer: {a.customer.name}</p>}
     {a.customer.phone&&<p>Mobile: {a.customer.phone}</p>}
     {a.customer.address&&<p>Address: {a.customer.address}</p>}

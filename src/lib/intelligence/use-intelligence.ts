@@ -16,7 +16,7 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
   const scope=account?scopeKey({shopId,userId:account}):'';
   const live=useRef({scope:'',flags:defaults,memory:emptyMemory('')});
   const worker=useRef<Worker|null>(null);
-  const pending=useRef<{id:string;key:string;timer:ReturnType<typeof setTimeout>}|null>(null);
+  const pending=useRef<{id:string;key:string;timer:ReturnType<typeof setTimeout>;applyContext?:(analysis:Analysis)=>void}|null>(null);
   const indexed=useRef<CatalogueProduct[]|null>(null);
   const [memoryVersion,setMemoryVersion]=useState(0);
   const billId=useRef('');
@@ -32,8 +32,14 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
     try{
       const selected=new URLSearchParams(window.location.search).get('retlexIntelligence');
       const settings=readFlags(localStorage);
-      if(selected==='shadow'||selected==='assist'||selected==='off'){
-        settings.enabled=selected!=='off';settings.shadow=selected!=='assist';settings.assistance=selected==='assist';
+      if(['shadow','assist','off','v2-shadow','v2-assist'].includes(selected??'')){
+        settings.enabled=selected!=='off';
+        settings.shadow=selected!=='assist'&&selected!=='v2-assist';
+        settings.assistance=!settings.shadow;
+        if(selected?.startsWith('v2-')){
+          settings.contextual=true;
+          settings.productCoordination=selected==='v2-assist';
+        }
         localStorage.setItem(flagKey,JSON.stringify(settings));
       }
       setFlags(settings);
@@ -59,7 +65,7 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
     void loadMemory(scope).then(memory=>{if(!canceled&&live.current.scope===scope){live.current.memory=memory;setMemoryVersion(v=>v+1);}}).catch(()=>{});
     return()=>{canceled=true;live.current.scope='';clear();worker.current?.terminate();worker.current=null;indexed.current=null;};
   },[scope,flags]);
-  const observe=(transcript:string,provider:Provider,key:string,items:BillContext['items'])=>{
+  const observe=(transcript:string,provider:Provider,key:string,items:BillContext['items'],applyContext?:(analysis:Analysis)=>void)=>{
     const current=live.current;
     clear();setPreview(null);
     if(!current.flags.enabled||!current.flags.nlu||!transcript.trim())return;
@@ -71,8 +77,8 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
     // Worker construction and catalogue projection happen outside original speech callbacks.
     const timer=setTimeout(()=>{
       if(live.current.scope===current.scope&&pending.current?.id===id){clear();worker.current?.terminate();worker.current=null;indexed.current=null;setWorkerStatus('worker timeout');}
-    },2000);
-    pending.current={id,key,timer};
+    },current.flags.contextual ? 5000 : 2000);
+    pending.current={id,key,timer,applyContext};
     setTimeout(()=>{
       if(pending.current?.id!==id||live.current.scope!==current.scope)return;
       try{
@@ -81,9 +87,12 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
           worker.current=w;
           w.onmessage=({data}:MessageEvent<{id:string;result?:Analysis}>)=>{
             if(pending.current?.id!==data.id||live.current.scope!==current.scope)return;
-            const resultKey=pending.current.key;clear();
+            const {key:resultKey,applyContext:apply}=pending.current;clear();
             if(data.result){setMetrics(m=>({completed:m.completed+1,lastMs:data.result!.ms}));setLastAnalysis(data.result);setWorkerStatus('ready');}else setWorkerStatus('worker/model error');
-            if(data.result&&live.current.flags.assistance&&!live.current.flags.shadow)setPreview({key:resultKey,analysis:data.result});
+            if(data.result&&live.current.flags.assistance&&!live.current.flags.shadow){
+              setPreview({key:resultKey,analysis:data.result});
+              if(live.current.flags.contextual && live.current.flags.customerExtraction && data.result.contextual) apply?.(data.result);
+            }
           };
           w.onerror=()=>{setWorkerStatus('worker initialization error');clear();w.terminate();if(worker.current===w){worker.current=null;indexed.current=null;}};
         }
@@ -91,7 +100,7 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
           const init:WorkerInput={kind:'init',catalogue:catalogue.slice(0,10000).map(p=>({id:p.id,name:p.name,localName:p.localName,localAliases:p.localAliases,baseUnit:p.baseUnit,baseQuantity:p.baseQuantity,packetWeight:p.packetWeight,packetUnit:p.packetUnit,price:p.price,category:p.category,stockQuantity:p.stockQuantity}))};
           worker.current.postMessage(init);indexed.current=catalogue;
         }
-        const request:WorkerInput={kind:'analyze',id,transcript,provider,memory:live.current.memory,correction:current.flags.correction,context};
+        const request:WorkerInput={kind:'analyze',id,transcript,provider,memory:live.current.memory,correction:current.flags.correction,context,contextual:current.flags.contextual,knowledge:current.flags.knowledge};
         worker.current.postMessage(request);
       }catch{setWorkerStatus('worker dispatch error');clear();worker.current?.terminate();worker.current=null;indexed.current=null;}
     },0);
