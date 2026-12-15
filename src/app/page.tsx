@@ -33,7 +33,16 @@ export default function RootPage() {
 
   useEffect(() => {
     const go = async () => {
-      if (new URLSearchParams(window.location.search).get('new') === '1') {
+      const query = new URLSearchParams(window.location.search);
+      const intelligenceMode = query.get('retlexIntelligence');
+      const entry = (shop: Parameters<typeof shopEntryPath>[0]) => {
+        if (query.get('open') === 'analytics') return '/' + shop.id + '/analytics';
+        const path = shopEntryPath(shop);
+        return intelligenceMode === 'v2-assist' || intelligenceMode === 'v2-shadow' || intelligenceMode === 'off'
+          ? path + '?retlexIntelligence=' + intelligenceMode
+          : path;
+      };
+      if (query.get('new') === '1') {
         setChecking(false);
         setShowCreate(true);
         return;
@@ -45,7 +54,7 @@ export default function RootPage() {
           const res = await merchantFetch(`/api/shops/${encodeURIComponent(lastId)}`);
           if (res.ok) {
             const saved = await res.json();
-            router.replace(new URLSearchParams(window.location.search).get('open') === 'analytics' ? '/' + saved.id + '/analytics' : shopEntryPath(saved));
+            router.replace(entry(saved));
             return;
           }
           if (res.status === 404) localStorage.removeItem('lastShopId');
@@ -56,7 +65,7 @@ export default function RootPage() {
       const owned = await merchantFetch('/api/shops');
       if (owned.ok) {
         const [shop] = await owned.json();
-        if (shop) { router.replace(new URLSearchParams(window.location.search).get('open') === 'analytics' ? '/' + shop.id + '/analytics' : shopEntryPath(shop)); return; }
+        if (shop) { router.replace(entry(shop)); return; }
       }
       // 3. No shop — show create form
       setChecking(false);

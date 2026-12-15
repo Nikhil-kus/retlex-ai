@@ -17,7 +17,7 @@ Existing speech recognition and primary billing stay on their current path. Afte
 | Check | Result |
 | --- | --- |
 | Original three customer failures | PASS for replay of the exact transcript text. Earlier release sent all three to product parsing. Standalone model returned the full expected field on one of three. The validated coordinator routed all three successfully. |
-| Billing, stock, security, voice and scoped memory regression suite | PASS. 211 automated tests. |
+| Billing, stock, security, voice and scoped memory regression suite | PASS. 212 automated tests. |
 | Build and type checks | PASS locally. |
 | Correction recorder released before startup | An actionable error is now surfaced, with a microphone-ready state in the UI. Device verification pending. |
 | Android live audio, existing installed app and real shop sign-in | UNVERIFIED. Requires the device and the preview origin. |
@@ -34,3 +34,7 @@ Run the commands from the repository root. Dataset generation reads the checked-
     npm run build
 
 See the dataset manifest and evaluation JSON in scripts/retlex-v2 for the seed, split hashes, category counts and per-tag metrics. Developer debug is temporary and local to billing. The panel shows the transcript, routing, model spans, suggestions and compute times while it is enabled.
+
+## Existing shop access in Preview
+
+On this branch, the preview sends authenticated shop, catalogue and bill reads to the existing Retlex API. Its normal Firebase owner checks still apply. Preview API writes are blocked. Gnani, OCR and other credential-backed actions are unavailable for this preview. Use the bill draft and review screens for testing.
