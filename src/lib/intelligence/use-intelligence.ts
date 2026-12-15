@@ -9,7 +9,7 @@ import { loadMemory,updateMemory,resetMemory,exportMemory,importMemory } from '.
 type Card=EvidenceCard & {name?:string;confidence?:string;matchReason?:string;needsMatchReview?:boolean;spokenWord?:string;sourceRawText?:string;requestedPrice?:number;packSize?:unknown;saleForm?:string;matchCandidates?:{id:string}[];matchCandidateDetails?:import('../voice-product-matcher').VoiceCandidate<{id:string}>[];[providerKey]?:Provider};
 const providerKey:unique symbol=Symbol('retlex.intelligence.provider');
 type Suggestions<T>={brandVariants:T[];sizeVariants:T[]};
-export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
+export function useIntelligence(shopId:string,catalogue:CatalogueProduct[],syntheticAccount?:string) {
   const [flags,setFlags]=useState<Flags>(defaults);
   const [account,setAccount]=useState<string|null>(null);
   const [preview,setPreview]=useState<{key:string;analysis:Analysis}|null>(null);
@@ -41,6 +41,7 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
   },[]);
   useEffect(()=>{
     if(!flags.enabled){setAccount(null);return;}
+    if(syntheticAccount){setAccount(syntheticAccount);return;}
     let disposed=false, unsubscribe:(()=>void)|undefined;
     void Promise.all([import('firebase/auth'),import('../firebase')]).then(([auth,{db}])=>{
       if(disposed)return;
@@ -50,7 +51,7 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
       });
     }).catch(()=>{});
     return()=>{disposed=true;unsubscribe?.();};
-  },[flags.enabled]);
+  },[flags.enabled,syntheticAccount]);
   useEffect(()=>{
     live.current={scope,flags,memory:emptyMemory(scope)};
     clear();worker.current?.terminate();worker.current=null;indexed.current=null;setPreview(null);setLastAnalysis(null);setWorkerStatus('idle');

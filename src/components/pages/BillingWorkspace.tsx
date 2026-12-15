@@ -67,7 +67,7 @@ const getLevenshteinDistance = (a: string, b: string): number => {
   return matrix[b.length][a.length];
 };
 
-export default function BillingPage({ initialShop }: { initialShop: Shop }) {
+export default function BillingPage({ initialShop, testFixture }: { initialShop: Shop;testFixture?:{catalogue:any[]} }) {
   const { pName, hindiMode, toggleHindi, catName, setIsSearching } = useHindi();
   const [isListening, setIsListening] = useState(false);
   const [finalTranscript, setFinalTranscript] = useState("");
@@ -647,7 +647,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       };
     // Android Chrome cannot feed the same microphone track into Web Speech.
     // Default to native-only there; the merchant can opt in on compatible phones.
-    const automatic = voiceEngine.engine === 'browser' && (!android || voiceEngine.androidAutomatic) ? startAutomaticReview(request.signal,
+    const automatic = !testFixture && voiceEngine.engine === 'browser' && (!android || voiceEngine.androidAutomatic) ? startAutomaticReview(request.signal,
       text => processVoiceTextToItems(productText(text)).items, upload,
       (original, replacement) => {
         const next = { ...replacement, suggestions: getSuggestions(replacement) };
@@ -1102,14 +1102,14 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
 
   const router = useRouter();
   const shop = initialShop;
-  const [catalog, setCatalog] = useState<any[]>([]);
+  const [catalog, setCatalog] = useState<any[]>(testFixture?.catalogue||[]);
   const [manageProducts, setManageProducts] = useState(false);
   const [selectedProducts, setSelectedProducts] = useState<Set<string>>(new Set());
   const [bulkDeleting, setBulkDeleting] = useState(false);
   const [productEditor, setProductEditor] = useState<{ product: any | null } | null>(null);
   const [mode, setMode] = useState<'MANUAL' | 'OCR' | 'PENDING'>('OCR');
   const voiceEngine = useVoiceEngine(catalog);
-  const intelligence = useIntelligence(shop.id, catalog);
+  const intelligence = useIntelligence(shop.id, catalog, testFixture?'fixture-user':undefined);
   const connectVoice = async () => {
     try {
       await signInForCorrection(shop.id);
@@ -1277,6 +1277,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   }, [modeIndex]);
 
   useEffect(() => {
+    if (testFixture) return;
     void fetchCatalog(initialShop.id);
     void fetchBills(initialShop.id);
   }, [initialShop.id]);
@@ -1506,6 +1507,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const totalAmount = cart.reduce((acc, item) => acc + calculateItemTotal(item), 0);
 
   const handleGenerateBill = async (overrideInfo?: any) => {
+    if(testFixture)return false; // Preview fixture must never write a bill.
     // Determine if overrideInfo is a valid object (and not a React click event)
     const infoToUse = (overrideInfo && !overrideInfo.type) ? overrideInfo : customerInfo;
 
@@ -1650,6 +1652,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
 
   return (
     <>
+    {testFixture && <output id="fixture-state" hidden>{JSON.stringify({customer:customerInfo,review:reviewItems.map(i=>({name:i.name,id:i.productId,qty:i.quantity,unit:i.unit,review:i.needsMatchReview})),metrics:intelligence.metrics,worker:intelligence.workerStatus,scope:Boolean(intelligence.scope),enabled:intelligence.flags.enabled})}</output>}
     <div
       className={`${dockStyles.page} flex flex-col w-full min-w-0 max-w-7xl mx-auto h-full bg-white`}
       data-searching={search.length > 0 ? 'true' : undefined}
