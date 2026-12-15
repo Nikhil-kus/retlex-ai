@@ -69,7 +69,7 @@ export default function BillDetails({ bill, shop, onClose }: { bill: any; shop?:
               {store.mobile && <p className="min-w-0 [overflow-wrap:anywhere]">Mobile: {store.mobile}</p>}
             </div>}
             <div className="mt-2 grid grid-cols-2 gap-3 border-t border-indigo-100 pt-2">
-              <div className="min-w-0"><p className="text-[9px] font-bold uppercase tracking-wider text-slate-500">Billed to</p><p className="text-xs font-semibold leading-4 text-slate-800 [overflow-wrap:anywhere]">{bill.customerName || 'Cash Customer'}</p>{bill.customerPhone && <p className="text-[11px] leading-4 text-slate-500 [overflow-wrap:anywhere]">{bill.customerPhone}</p>}</div>
+              <div className="min-w-0"><p className="text-[9px] font-bold uppercase tracking-wider text-slate-500">Billed to</p><p className="text-xs font-semibold leading-4 text-slate-800 [overflow-wrap:anywhere]">{bill.customerName || 'Cash Customer'}</p>{bill.customerPhone && <p className="text-[11px] leading-4 text-slate-500 [overflow-wrap:anywhere]">{bill.customerPhone}</p>}{bill.customerAddress && <p className="text-[11px] leading-4 text-slate-500 [overflow-wrap:anywhere]">{bill.customerAddress}</p>}</div>
               <div className="min-w-0 text-right"><p className="text-xs font-semibold leading-4 text-slate-800 [overflow-wrap:anywhere]">{getBillNumber(bill)}</p><p className="mt-0.5 text-[11px] leading-4 text-slate-500 [overflow-wrap:anywhere]">{dateLabel}</p></div>
             </div>
           </section>

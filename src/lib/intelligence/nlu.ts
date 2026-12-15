@@ -2,13 +2,14 @@ import { parseVoiceItems } from '../voice-parser';
 import { createVoiceProductMatcher, voiceQuantityForProduct, type VoiceProduct, type MatchRequest } from '../voice-product-matcher';
 import { classify, type Model } from './classifier';
 import trained from './model.json';
+import { partitionTranscript, type Span } from './coordinator';
 import { preferenceScores, type Memory, type Provider } from './memory';
 
 export type CatalogueProduct = VoiceProduct & { stockQuantity?:number; category?:string };
 export type Candidate={ id:string; name:string; score:number; source:'catalogue'|'learned' };
 export type ProductAction={kind:'add'|'remove'|'change'|'reference'|'exclude'; spoken:string; quantity:number; unit:string; candidates:Candidate[]; explicit:boolean; matchedId?:string};
 export type BillContext={billId:string;utteranceId:string;items:{id:string;quantity:number;unit:string}[]};
-export type Analysis={intent:ReturnType<typeof classify>; customer:{name?:string;phone?:string;address?:string}; products:ProductAction[]; discount?:number; payment?:{method?:'CASH'|'UPI'|'CARD'|'CREDIT';received?:number;balanceCredit?:boolean}; conflict:boolean; ms:number};
+export type Analysis={spans:Span[];productText:string;intent:ReturnType<typeof classify>; customer:{name?:string;phone?:string;address?:string}; products:ProductAction[]; discount?:number; payment?:{method?:'CASH'|'UPI'|'CARD'|'CREDIT';received?:number;balanceCredit?:boolean}; conflict:boolean; ms:number};
 const model=trained as Model;
 const numbers:Record<string,number>={ek:1,do:2,teen:3,char:4,paanch:5,das:10,bees:20,pachas:50,one:1,two:2,three:3,five:5,ten:10,twenty:20,'एक':1,'दो':2,'तीन':3,'चार':4,'पांच':5,'दस':10,'बीस':20,'पचास':50};
 const number=(s:string)=>numbers[s.toLowerCase()]??Number(s);
@@ -17,16 +18,10 @@ export function createAnalyzer(catalogue:CatalogueProduct[]) {
   const matcher=createVoiceProductMatcher(catalogue), byId=new Map(catalogue.map(p=>[p.id,p]));
   return (transcript:string,provider:Provider,memory:Memory,enableCorrection=true,context?:BillContext):Analysis=>{
     const start=performance.now();
-    const original=transcript.slice(0,500).replace(/[०-९]/g,d=>String(d.charCodeAt(0)-0x966));
-    const intent=classify(model,original), customer:Analysis['customer']={};
-    let text=original.replace(/(?:^|\s)(?:arey|arre|bhaiya|bhai|please|अरे|भैया|भाई|कृपया)(?=\s|$)/giu,' ').trim();
-    const extract=(pattern:RegExp,key:keyof typeof customer)=>{
-      text=text.replace(pattern,(_all,value:string)=>{ if(!customer[key])customer[key]=value.trim();return ' , ';});
-    };
-    extract(/(?:^|[\s,])([\p{L}\p{M}]+(?:\s+[\p{L}\p{M}]+)?)\s+(?:ke naam se|के नाम से)\s+(?:bill bana do|bill banao|बिल बना दो|बिल बनाओ)/giu,'name');
-    extract(/(?:customer name|customer ka naam|ग्राहक का नाम|bill for)\s+([\p{L}\p{M}]+)(?=\s|$)/giu,'name');
-    extract(/(?:(?:uska|उसका)\s+|[\p{L}\p{M}]+\s+(?:ka|का)\s+)?(?:mobile number|phone number|mobile|number|मोबाइल नंबर|मोबाइल|नंबर)\s*(?:is|hai|है|:)?\s*([6-9]\d{9})(?:\s+(?:hai|है))?/giu,'phone');
-    extract(/(?:address|पता)\s+([\p{L}\p{M}\d ]{2,100}?)(?=\s+(?:hai|है|aur|और|and)\b|[,;]|$)(?:\s+(?:hai|है))?/giu,'address');
+    const original=transcript.slice(0,2000).replace(/[०-९]/g,d=>String(d.charCodeAt(0)-0x966));
+    const partition=partitionTranscript(original);
+    const intent=classify(model,original), customer=partition.customer;
+    let text=partition.productText;
     const discountMatch=text.match(/([\p{L}\p{M}\d]+)\s*(?:rupaye|rupees?|रुपये|रुपए|₹)?\s*(?:discount|chhoot|छूट)(?:\s+(?:kar do|laga do|कर दो|लगा दो))?/iu);
     let discount:number|undefined;
     if(discountMatch){const value=number(discountMatch[1]);if(Number.isFinite(value)&&value>=0)discount=value;text=text.replace(discountMatch[0],' , ');}
@@ -69,6 +64,6 @@ export function createAnalyzer(catalogue:CatalogueProduct[]) {
     else if(/\b(?:hata|remove|delete|nikal)\b|हटा|निकाल/iu.test(text)){addParsed(text.replace(/\b(?:hata do|hata dena|remove|delete|nikal do|from bill)\b|हटा दो|निकाल दो/giu,' '),'remove');}
     else if(!['other','payment','discount','customer'].includes(intent.intent)||Object.keys(customer).length||text.includes(',')){for(const clause of text.split(/[,;]+|(?<![\p{L}\p{M}])(?:aur|and|plus|bhi|और|भी)(?![\p{L}\p{M}])/giu).map(s=>s.trim()).filter(Boolean))addParsed(clause,'add');}
     else if(text.trim() && !payment && discount===undefined && !Object.keys(customer).length && (matcher.match({name:text}).product||preferenceScores(memory,provider,text,true).size)){addParsed(text,'add');}
-    return {intent,customer,products,discount,payment,conflict:products.some(p=>p.kind!=='add'||!p.matchedId)||Boolean(discount!==undefined||payment||Object.keys(customer).length),ms:performance.now()-start};
+    return {spans:partition.spans,productText:partition.productText,intent,customer,products,discount,payment,conflict:products.some(p=>p.kind!=='add'||!p.matchedId)||Boolean(discount!==undefined||payment||Object.keys(customer).length),ms:performance.now()-start};
   };
 }

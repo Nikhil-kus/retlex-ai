@@ -13,10 +13,14 @@ export async function createBill(data: DocumentData, requestKey?: string | null)
       return NextResponse.json({ error: 'Invalid order request key.' }, { status: 400 });
     if (!['PAID', 'UNPAID'].includes(data.status || 'UNPAID'))
       return NextResponse.json({ error: 'Invalid payment status.' }, { status: 400 });
+    const customerAddress = data.customerAddress == null ? '' : typeof data.customerAddress === 'string' ? data.customerAddress.trim() : null;
+    if (customerAddress === null || customerAddress.length > 160)
+      return NextResponse.json({ error: 'Invalid customer address.' }, { status: 400 });
     const db = await serverDb();
     const fingerprint = createHash('sha256').update(JSON.stringify({
       shopId: data.shopId, status: data.status || 'UNPAID', customerName: data.customerName ?? data.name ?? null,
       customerPhone: data.customerPhone ?? data.phone ?? null, paymentMethod: data.paymentMethod ?? null,
+      ...(customerAddress ? { customerAddress } : {}),
       items: data.items.map((item: DocumentData) => [item.productId ?? item.name, item.quantity, item.unit]),
     })).digest('hex');
     const target = requestKey ? db.collection('bills').doc('order-' + createHash('sha256')
@@ -87,6 +91,7 @@ export async function createBill(data: DocumentData, requestKey?: string | null)
       shopId: data.shopId,
       customerName: (data.customerName ?? data.name)?.trim() || null,
       customerPhone: (data.customerPhone ?? data.phone)?.trim() || null,
+      ...(customerAddress ? { customerAddress } : {}),
       totalAmount,
       profit: totalProfit,
       status: data.status || 'UNPAID',

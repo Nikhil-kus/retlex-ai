@@ -9,7 +9,8 @@ import { parseVoiceItems } from '@/lib/voice-parser';
 import { canCorrectProductByVoice } from '@/lib/voice-review';
 import { startAutomaticReview } from '@/lib/automatic-review';
 import { useIntelligence } from '@/lib/intelligence/use-intelligence';
-import { IntelligenceControls, IntelligencePreview } from '@/lib/intelligence/controls';
+import { IntelligenceControls, IntelligencePreview, type IntelligenceTrace } from '@/lib/intelligence/controls';
+import { partitionTranscript, applyEmptyCustomer, type CustomerFields } from '@/lib/intelligence/coordinator';
 import { correctionHeaders, signInForCorrection } from '@/lib/correction-headers';
 import { startCorrectionRecording } from '@/lib/correction-recording';
 
@@ -576,6 +577,14 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     }
 
     setVoiceMessage('');
+    const intelligenceEnabled = intelligence.flags.enabled && intelligence.flags.nlu;
+    const assistance = intelligenceEnabled && intelligence.flags.assistance && !intelligence.flags.shadow;
+    const utteranceId = intelligenceEnabled ? crypto.randomUUID() : '';
+    const customerRevision = assistance ? customerRevisionRef.current : -1;
+    if (intelligenceEnabled) setIntelligenceKey('');
+    let primaryTrace: IntelligenceTrace['primary'] = [];
+    let primaryMs = 0;
+    const productText = (text: string) => assistance ? partitionTranscript(text).productText : text;
 
     baseReviewItemsRef.current = [...reviewItems];
     itemOverridesRef.current = {};
@@ -609,6 +618,17 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     automaticRef.current = request;
     pendingRequests.current.add(request);
     request.signal.addEventListener('abort', () => pendingRequests.current.delete(request), { once: true });
+    const finishIntelligence = (text:string, provider:'browser'|'vosk'|'gnani', id:string) => {
+      if (!intelligenceEnabled || request.signal.aborted || automaticRef.current !== request || !text.trim()) return;
+      const start = performance.now();
+      const parsed = partitionTranscript(text);
+      const result = assistance && intelligence.isAssistanceEnabled() && customerRevisionRef.current === customerRevision
+        ? applyIntelligenceCustomer(parsed.customer) : {applied:[],conflicts:Object.keys(parsed.customer)};
+      setIntelligenceKey(id);
+      intelligence.observe(text, provider, id, cart.filter(i=>i.productId).map(i=>({id:i.productId,quantity:i.quantity,unit:i.unit})));
+      if (intelligence.debug) setIntelligenceTrace({transcript:text,provider,productText:parsed.productText,spans:parsed.spans,primary:primaryTrace,
+        applied:result.applied,conflicts:result.conflicts,primaryMs,coordinatorMs:performance.now()-start});
+    };
     // Web Speech owns the primary recognition flow; recording is best-effort.
     const android = voiceEngine.engine === 'browser' && /Android/i.test(window.navigator?.userAgent || '');
     const upload = async (audio: ArrayBuffer, cards: { matchCandidates?: { id: string }[] }[]): Promise<string> => {
@@ -617,12 +637,18 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
           signal: AbortSignal.any([request.signal, AbortSignal.timeout(18000)]) });
         if (response.status === 401 || response.status === 403) throw new Error('Sign in with an account authorized for this shop.');
         if (!response.ok) throw new Error('Correction failed');
-        return (await response.json()).transcript;
+        const recovered = (await response.json()).transcript;
+        // Only use recovery customer fields if native speech produced no text.
+        // A previous utterance's late network result is never allowed to alter a newer draft.
+        if (typeof recovered === 'string' && !globalTranscriptRef.current.trim() && intelligenceEnabled && !request.signal.aborted && automaticRef.current === request) {
+          finishIntelligence(recovered,'gnani',utteranceId + ':gnani');
+        }
+        return recovered;
       };
     // Android Chrome cannot feed the same microphone track into Web Speech.
     // Default to native-only there; the merchant can opt in on compatible phones.
     const automatic = voiceEngine.engine === 'browser' && (!android || voiceEngine.androidAutomatic) ? startAutomaticReview(request.signal,
-      text => processVoiceTextToItems(text).items, upload,
+      text => processVoiceTextToItems(productText(text)).items, upload,
       (original, replacement) => {
         const next = { ...replacement, suggestions: getSuggestions(replacement) };
         const updated = replacement.productId && replacement.productId !== original.productId ? intelligence.mark(original, next, 'fallback', replacement.spokenWord, 'browser') : next;
@@ -721,7 +747,18 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
             }
             // ── [/PROVE] ─────────────────────────────────────────────────────
             // ── TIMING: processVoiceTextToItems (logged internally) ───────────
-            const _pvResult = processVoiceTextToItems(fullText);
+            const analysisStart = performance.now();
+            const routed = productText(fullText);
+            const _pvResult = processVoiceTextToItems(routed);
+            primaryMs = performance.now()-analysisStart;
+            // A fully classified customer/filler utterance must clear only this hold's
+            // provisional results, never earlier confirmed or reviewed product cards.
+            if (assistance && !routed.trim()) {
+              automatic?.cards([]);
+              setReviewItems([...baseReviewItemsRef.current]);
+              setIsReviewing(baseReviewItemsRef.current.length > 0);
+            }
+            if (intelligenceEnabled && intelligence.debug) primaryTrace = _pvResult.items.map((item:any)=>({name:item.name,productId:item.productId??null,quantity:item.quantity,unit:item.unit,review:Boolean(item.needsMatchReview)}));
             const newParsedItems = _pvResult.items;
             const _pvTiming = _pvResult._timing;
             if (newParsedItems.length > 0) {
@@ -909,6 +946,11 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
           try { startRecognizer(); return; } catch (_) { stopVoiceInput(); }
         }
         recognitionRef.current = null;
+        // Native onend after release is the final boundary, including results
+        // delivered during the release grace interval. No worker wait.
+        if (intelligenceEnabled && !request.signal.aborted && globalTranscriptRef.current.trim()) {
+          finishIntelligence(globalTranscriptRef.current, voiceEngine.engine, utteranceId);
+        }
         if (android && !request.signal.aborted) {
           if (!globalTranscriptRef.current.trim() && !automatic?.hasMissingAudio()) {
             setVoiceMessage('No words heard. Hold again to retry.');
@@ -1097,7 +1139,22 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
 
   // Cart state
   const [cart, setCart] = useState<any[]>([]);
-  const [customerInfo, setCustomerInfo] = useState({ name: '', phone: '', paymentMethod: 'CASH', status: 'PAID' });
+  const [customerInfo, setCustomerInfoState] = useState({ name: '', phone: '', address:'', paymentMethod: 'CASH', status: 'PAID' });
+  const customerInfoRef = useRef(customerInfo);
+  const customerRevisionRef = useRef(0);
+  const setCustomerInfo = (next: typeof customerInfo) => {
+    customerRevisionRef.current++;
+    customerInfoRef.current = next;
+    setCustomerInfoState(next);
+  };
+  const applyIntelligenceCustomer = (values: CustomerFields) => {
+    const result = applyEmptyCustomer(customerInfoRef.current, values);
+    if (result.applied.length) {
+      customerInfoRef.current = result.draft;
+      setCustomerInfoState(result.draft);
+    }
+    return result;
+  };
   const [savingBill, setSavingBill] = useState(false);
 
   // Manual Mode state
@@ -1138,13 +1195,9 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const [isProcessing, setIsProcessing] = useState(false);
   const [reviewItems, setReviewItems] = useState<any[]>([]);
   const [isReviewing, setIsReviewing] = useState(false);
-  // Passive analysis begins after primary recognition updates the UI.
-  const intelligenceKey = intelligence.flags.enabled ? JSON.stringify([finalTranscript, cart.map(i=>[i.productId,i.quantity,i.unit]), reviewItems.map(i=>[i.voiceId,i.voiceRevision,i.productId,i.quantity,i.unit])]) : '';
-  useEffect(() => {
-    if (intelligence.flags.enabled && !isListening && finalTranscript) {
-      intelligence.observe(finalTranscript, voiceEngine.engine, intelligenceKey, cart.filter(i=>i.productId).map(i=>({id:i.productId,quantity:i.quantity,unit:i.unit})));
-    }
-  }, [finalTranscript, isListening, intelligence.flags.enabled, intelligence.scope]);
+  const [intelligenceKey, setIntelligenceKey] = useState('');
+  const [intelligenceTrace, setIntelligenceTrace] = useState<IntelligenceTrace|null>(null);
+  useEffect(() => { if (!intelligence.debug || !intelligence.flags.enabled) setIntelligenceTrace(null); }, [intelligence.debug,intelligence.flags.enabled]);
   const [showCartSheet, setShowCartSheet] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
@@ -1467,6 +1520,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       ...infoToUse,
       customerName: infoToUse.name.trim() || null,
       customerPhone: infoToUse.phone.trim() || null,
+      customerAddress: infoToUse.address?.trim() || null,
     };
 
     try {
@@ -1481,7 +1535,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       });
       intelligence.commit(result.receipt.id, learningDraft);
       setCart([]);
-      setCustomerInfo({ name: '', phone: '', paymentMethod: 'CASH', status: 'PAID' });
+      setCustomerInfo({ name: '', phone: '', address:'', paymentMethod: 'CASH', status: 'PAID' });
       setMode('PENDING');
       if (result.notificationFailed) alert('Order saved. WhatsApp could not open. The shop has your order.');
       void Promise.resolve().then(() => fetchBills(shop.id)).catch(() => {});
@@ -1606,7 +1660,16 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       {/* Main Panel — fills full height, voice button floats over the bottom */}
       <div className="flex-1 flex flex-col min-h-0">
         <VoiceEngineControl voice={voiceEngine} busy={isListening} onConnect={connectVoice} onRestore={restoreCurrentRecognition}
-          experimentalControls={<IntelligenceControls engine={intelligence} busy={isListening} />} />
+          experimentalControls={<IntelligenceControls engine={intelligence} busy={isListening} trace={intelligenceTrace} />} />
+        {intelligence.flags.enabled && !intelligence.flags.shadow && intelligence.flags.assistance && mode === 'OCR' &&
+          (customerInfo.name || customerInfo.phone || customerInfo.address) && <div className="mx-3 my-1 rounded-lg border border-indigo-200 bg-indigo-50 p-2 text-xs">
+          <p className="font-semibold text-indigo-900">Customer draft (not saved)</p>
+          <div className="grid grid-cols-2 gap-1 mt-1">
+            <input aria-label="Draft customer name" placeholder="Customer name" value={customerInfo.name} disabled={savingBill} onChange={e=>setCustomerInfo({...customerInfo,name:e.target.value})} className="min-w-0 rounded border bg-white p-1.5"/>
+            <input aria-label="Draft mobile number" placeholder="Mobile number" value={customerInfo.phone} disabled={savingBill} inputMode="numeric" maxLength={10} onChange={e=>setCustomerInfo({...customerInfo,phone:e.target.value.replace(/\D/g,'').slice(0,10)})} className="min-w-0 rounded border bg-white p-1.5"/>
+            <input aria-label="Draft customer address" placeholder="Address" value={customerInfo.address} disabled={savingBill} maxLength={160} onChange={e=>setCustomerInfo({...customerInfo,address:e.target.value})} className="col-span-2 rounded border bg-white p-1.5"/>
+          </div><p className="text-slate-500 mt-1">Review details before generating a bill. Existing fields are never overwritten by speech.</p>
+        </div>}
         {intelligence.flags.enabled && !isListening && mode === 'OCR' && <IntelligencePreview engine={intelligence} revision={intelligenceKey} />}
         <div className="bg-white overflow-hidden flex flex-col flex-1 min-h-0">
           {/* Swipeable slider - 3 panels side by side */}
@@ -2416,6 +2479,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
           catalog={catalog}
           totalAmount={totalAmount}
           customerInfo={customerInfo}
+          showAddress={intelligence.flags.enabled}
           setCustomerInfo={setCustomerInfo}
           savingBill={savingBill}
           calculateItemTotal={calculateItemTotal}
@@ -2425,7 +2489,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
           expanded={showCartSheet}
           onExpand={() => { setShowCartSheet(true); setIsSearching(true); }}
           onCollapse={() => { setShowCartSheet(false); setIsSearching(false); }}
-          onClearCart={() => { setCart([]); setCustomerInfo({ name: '', phone: '', paymentMethod: 'CASH', status: 'PAID' }); setShowCartSheet(false); setIsSearching(false); }}
+          onClearCart={() => { setCart([]); setCustomerInfo({ name: '', phone: '', address:'', paymentMethod: 'CASH', status: 'PAID' }); setShowCartSheet(false); setIsSearching(false); }}
           onPriceUpdate={handlePriceUpdate}
         />
       )}
@@ -2606,7 +2670,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   );
 }
 
-function CartBottomSheet({ cart, catalog, totalAmount, customerInfo, setCustomerInfo, savingBill, calculateItemTotal, updateCartItem, removeFromCart, handleGenerateBill, expanded, onExpand, onCollapse, onClearCart, onPriceUpdate }: any) {
+function CartBottomSheet({ cart, catalog, totalAmount, customerInfo, showAddress, setCustomerInfo, savingBill, calculateItemTotal, updateCartItem, removeFromCart, handleGenerateBill, expanded, onExpand, onCollapse, onClearCart, onPriceUpdate }: any) {
   const sheetRef = useRef<HTMLDivElement>(null);
   const dragStartY = useRef(0);
   const dragCurrentY = useRef(0);
@@ -2856,6 +2920,9 @@ function CartBottomSheet({ cart, catalog, totalAmount, customerInfo, setCustomer
                     onChange={(e: React.ChangeEvent<HTMLInputElement>) => setCustomerInfo({ ...customerInfo, name: e.target.value })}
                     className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm text-slate-900 focus:outline-none focus:border-indigo-400"
                   />
+                  {(showAddress || customerInfo.address) && <input type="text" aria-label="Customer address" placeholder="Customer address (optional)" maxLength={160} disabled={savingBill}
+                    value={customerInfo.address} onChange={(e: React.ChangeEvent<HTMLInputElement>)=>setCustomerInfo({...customerInfo,address:e.target.value})}
+                    className="w-full bg-slate-50 border border-slate-200 rounded-xl px-3 py-2 text-sm"/>}
                   <input
                     type="tel"
                     inputMode="numeric"

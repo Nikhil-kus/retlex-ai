@@ -6,6 +6,7 @@ import { transpileModule, ScriptTarget } from 'typescript';
 import { parseVoiceItems } from './voice-parser';
 import { createVoiceProductMatcher, normalizeVoiceName, voiceQuantityForProduct } from './voice-product-matcher';
 import { canCorrectProductByVoice } from './voice-review';
+import { partitionTranscript, applyEmptyCustomer } from './intelligence/coordinator';
 
 // Exercise the actual page handlers with browser recognition events under our control.
 const source = readFileSync('src/components/pages/BillingWorkspace.tsx', 'utf8');
@@ -27,7 +28,11 @@ function setup() {
   const unchanged = { name: 'Existing', productId: 'existing', quantity: 1 };
   const original = { name: 'wrong name', productId: null, price: 0, quantity: 3, unit: 'pc', parsedQty: 3, parsedUnit: 'pc', hasExplicitQty: true };
   const scope: any = {
-      intelligence: { flags: { enabled: false }, rank: (_item:any, suggestions:any) => suggestions, mark: (_original:any, chosen:any) => chosen, markProvider: (card:any) => card, capture: () => null, commit: () => {} },
+      intelligence: { flags: { enabled: false }, isAssistanceEnabled:()=>true, observe:(text:string)=>scope.intelligenceObserved.push(text), debug:false, rank: (_item:any, suggestions:any) => suggestions, mark: (_original:any, chosen:any) => chosen, markProvider: (card:any) => card, capture: () => null, commit: () => {} },
+    partitionTranscript, customerRevisionRef: {current:0}, cart: [],
+    customerDraft: {name:'',phone:'',address:''}, intelligenceObserved: [] as string[],
+    setIntelligenceKey:()=>{}, setIntelligenceTrace:()=>{},
+    applyIntelligenceCustomer:(values:any)=>{const result=applyEmptyCustomer(scope.customerDraft,values);scope.customerDraft=result.draft;return result;},
     releaseTimerRef: { current: null },
     setTimeout: (callback: () => void, ms: number) => {
       const id = ++nextTimer;
@@ -861,4 +866,68 @@ test('a pending Gnani card correction does not block the next Android native hol
   assert.equal(h.scope.reviewItems[1].productId, 'lux');
   assert.equal(h.scope.reviewItems.at(-1).productId, 'jeera');
   h.main.onPointerUp(h.pointer()); h.advance(500); rec.onend();
+});
+
+
+function conversationSetup(){
+  const h=setup();
+  h.scope.reviewItems=[];
+  h.scope.intelligence.flags={enabled:true,nlu:true,assistance:true,shadow:false};
+  h.scope.window.navigator={userAgent:'Android'};
+  h.scope.voiceMatcherRef.current=createVoiceProductMatcher([
+    {id:'rice',name:'Rice',localName:'chawal',price:50,baseUnit:'kg'},
+    {id:'sugar',name:'Sugar',localName:'cheeni',price:45,baseUnit:'kg'},
+  ]);
+  const finish=(text:string)=>{
+    h.main.onPointerDown(h.pointer());
+    h.speak(text);
+    h.main.onPointerUp(h.pointer());h.advance(500);
+    h.scope.recognitionRef.current.onend();
+  };
+  return {...h,finish};
+}
+test('actual voice page handlers populate a customer-only draft on native onend, without an unknown card',()=>{
+  const h=conversationSetup();h.finish('Rahul Sharma ke naam se bill bana do aur address Indrapuri Bhopal hai');
+  assert.equal(h.scope.customerDraft.name,'Rahul Sharma');
+  assert.equal(h.scope.customerDraft.address,'Indrapuri Bhopal');
+  assert.deepEqual(h.scope.reviewItems,[]);
+  assert.deepEqual(h.scope.intelligenceObserved,['Rahul Sharma ke naam se bill bana do aur address Indrapuri Bhopal hai']);
+  assert.equal(h.uploads.length,0);
+});
+test('actual page routes mixed speech to original matcher, keeps products immediate, fills customer only on release',()=>{
+  const h=conversationSetup();h.main.onPointerDown(h.pointer());
+  h.speak('Bhaiya Rahul ke naam se bill bana do aur do kilo chawal aur ek kilo cheeni laga do');
+  assert.deepEqual(h.scope.reviewItems.map((i:any)=>[i.productId,i.quantity,i.unit]),[['rice',2,'kg'],['sugar',1,'kg']]);
+  assert.equal(h.scope.customerDraft.name,'');
+  h.main.onPointerUp(h.pointer());h.advance(500);h.scope.recognitionRef.current.onend();
+  assert.equal(h.scope.customerDraft.name,'Rahul');assert.equal(h.scope.reviewItems.length,2);
+});
+test('partial unknown card reconciles as explicit customer context becomes complete; earlier cards survive',()=>{
+  const h=conversationSetup();h.scope.reviewItems=[h.unchanged];h.main.onPointerDown(h.pointer());
+  h.scope.recognitionRef.current.onresult({results:[{0:{transcript:'Rahul Sharma'},isFinal:false}]});
+  assert.equal(h.scope.reviewItems.length,2);
+  h.speak('Rahul Sharma ke naam se bill bana do');
+  assert.deepEqual(h.scope.reviewItems,[h.unchanged]);
+  h.main.onPointerUp(h.pointer());h.advance(500);h.scope.recognitionRef.current.onend();
+  assert.equal(h.scope.customerDraft.name,'Rahul Sharma');assert.deepEqual(h.scope.reviewItems,[h.unchanged]);
+});
+test('phone and address fields are filled only when empty; a manual edit within a hold wins',()=>{
+  const h=conversationSetup();h.scope.customerDraft={name:'Manual',phone:'',address:'Existing address'};
+  h.finish('Rahul Sharma ke naam se bill bana do aur address Indrapuri Bhopal hai aur mobile number 9876543210 hai');
+  assert.deepEqual(h.scope.customerDraft,{name:'Manual',phone:'9876543210',address:'Existing address'});
+  h.scope.customerDraft.phone='';h.main.onPointerDown(h.pointer());h.speak('mobile number 9876543210 hai');
+  h.scope.customerRevisionRef.current++;h.scope.customerDraft.phone='';h.main.onPointerUp(h.pointer());h.advance(500);h.scope.recognitionRef.current.onend();
+  assert.equal(h.scope.customerDraft.phone,'','Manual clearing must beat the final result');
+});
+test('filler is suppressed, genuine unknown remains reviewable and disabling intelligence restores unfiltered primary path',()=>{
+  const h=conversationSetup();h.finish('Arey bhaiya, haan theek hai');assert.deepEqual(h.scope.reviewItems,[]);
+  h.finish('Zorbix special');assert.equal(h.scope.reviewItems.length,1);assert.equal(h.scope.reviewItems[0].productId,null);
+  h.scope.reviewItems=[];h.scope.intelligence.flags.enabled=false;
+  h.finish('Rahul Sharma ke naam se bill bana do');
+  assert.ok(h.scope.reviewItems.length>0);assert.equal(h.scope.customerDraft.name,'');
+});
+test('cancelled native hold cannot apply customer fields on a late end callback',()=>{
+  const h=conversationSetup();h.main.onPointerDown(h.pointer());h.speak('Rahul Sharma ke naam se bill bana do');
+  h.main.onPointerCancel(h.pointer());h.scope.recognitionRef.current.onend();
+  assert.equal(h.scope.customerDraft.name,'');assert.deepEqual(h.scope.intelligenceObserved,[]);
 });

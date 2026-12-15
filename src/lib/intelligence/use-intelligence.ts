@@ -20,6 +20,9 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
   const indexed=useRef<CatalogueProduct[]|null>(null);
   const [memoryVersion,setMemoryVersion]=useState(0);
   const billId=useRef('');
+  const [workerStatus,setWorkerStatus]=useState('idle');
+  const [debug,setDebug]=useState(false);
+  const [lastAnalysis,setLastAnalysis]=useState<Analysis|null>(null);
   const [metrics,setMetrics]=useState<{completed:number;lastMs:number}>({completed:0,lastMs:0});
   const clear=()=>{
     if(pending.current)clearTimeout(pending.current.timer);
@@ -42,7 +45,7 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
     void Promise.all([import('firebase/auth'),import('../firebase')]).then(([auth,{db}])=>{
       if(disposed)return;
       unsubscribe=auth.onAuthStateChanged(auth.getAuth(db.app),user=>{
-        live.current.scope='';live.current.memory=emptyMemory('');clear();worker.current?.terminate();worker.current=null;indexed.current=null;setPreview(null);
+        live.current.scope='';live.current.memory=emptyMemory('');clear();worker.current?.terminate();worker.current=null;indexed.current=null;setPreview(null);setLastAnalysis(null);setWorkerStatus('idle');
         setAccount(user?.uid||null);
       });
     }).catch(()=>{});
@@ -50,7 +53,7 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
   },[flags.enabled]);
   useEffect(()=>{
     live.current={scope,flags,memory:emptyMemory(scope)};
-    clear();worker.current?.terminate();worker.current=null;indexed.current=null;setPreview(null);
+    clear();worker.current?.terminate();worker.current=null;indexed.current=null;setPreview(null);setLastAnalysis(null);setWorkerStatus('idle');
     if(!scope||!flags.enabled)return;
     let canceled=false;
     void loadMemory(scope).then(memory=>{if(!canceled&&live.current.scope===scope){live.current.memory=memory;setMemoryVersion(v=>v+1);}}).catch(()=>{});
@@ -59,13 +62,15 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
   const observe=(transcript:string,provider:Provider,key:string,items:BillContext['items'])=>{
     const current=live.current;
     clear();setPreview(null);
-    if(!current.scope||!current.flags.enabled||!current.flags.nlu||!transcript.trim())return;
+    if(!current.flags.enabled||!current.flags.nlu||!transcript.trim())return;
+    if(transcript.length>2000){setWorkerStatus('utterance too long; original recognition preserved');return;}
+    setWorkerStatus('analyzing');setLastAnalysis(null);
     const id=crypto.randomUUID();
     if(!billId.current)billId.current=crypto.randomUUID();
     const context:BillContext={billId:billId.current,utteranceId:id,items:items.slice(-100)};
     // Worker construction and catalogue projection happen outside original speech callbacks.
     const timer=setTimeout(()=>{
-      if(live.current.scope===current.scope&&pending.current?.id===id){clear();worker.current?.terminate();worker.current=null;indexed.current=null;}
+      if(live.current.scope===current.scope&&pending.current?.id===id){clear();worker.current?.terminate();worker.current=null;indexed.current=null;setWorkerStatus('worker timeout');}
     },2000);
     pending.current={id,key,timer};
     setTimeout(()=>{
@@ -77,18 +82,18 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
           w.onmessage=({data}:MessageEvent<{id:string;result?:Analysis}>)=>{
             if(pending.current?.id!==data.id||live.current.scope!==current.scope)return;
             const resultKey=pending.current.key;clear();
-            if(data.result)setMetrics(m=>({completed:m.completed+1,lastMs:data.result!.ms}));
+            if(data.result){setMetrics(m=>({completed:m.completed+1,lastMs:data.result!.ms}));setLastAnalysis(data.result);setWorkerStatus('ready');}else setWorkerStatus('worker/model error');
             if(data.result&&live.current.flags.assistance&&!live.current.flags.shadow)setPreview({key:resultKey,analysis:data.result});
           };
-          w.onerror=()=>{clear();w.terminate();if(worker.current===w){worker.current=null;indexed.current=null;}};
+          w.onerror=()=>{setWorkerStatus('worker initialization error');clear();w.terminate();if(worker.current===w){worker.current=null;indexed.current=null;}};
         }
         if(indexed.current!==catalogue){
           const init:WorkerInput={kind:'init',catalogue:catalogue.slice(0,10000).map(p=>({id:p.id,name:p.name,localName:p.localName,localAliases:p.localAliases,baseUnit:p.baseUnit,baseQuantity:p.baseQuantity,packetWeight:p.packetWeight,packetUnit:p.packetUnit,price:p.price,category:p.category,stockQuantity:p.stockQuantity}))};
           worker.current.postMessage(init);indexed.current=catalogue;
         }
-        const request:WorkerInput={kind:'analyze',id,transcript:transcript.slice(0,500),provider,memory:live.current.memory,correction:current.flags.correction,context};
+        const request:WorkerInput={kind:'analyze',id,transcript,provider,memory:live.current.memory,correction:current.flags.correction,context};
         worker.current.postMessage(request);
-      }catch{clear();worker.current?.terminate();worker.current=null;indexed.current=null;}
+      }catch{setWorkerStatus('worker dispatch error');clear();worker.current?.terminate();worker.current=null;indexed.current=null;}
     },0);
   };
   const markProvider=<T extends Card>(card:T,provider:Provider):T=>live.current.flags.enabled?{...card,[providerKey]:provider}:card;
@@ -128,8 +133,8 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
       if(live.current.scope===captured.scope){live.current.memory=memory;setMemoryVersion(v=>v+1);}
     }).catch(()=>{});
   };
-  const changeFlags=(next:Flags)=>{const safe={...next,automatic:false};try{localStorage.setItem(flagKey,JSON.stringify(safe));setFlags(safe);}catch{}};
-  return {flags,scope,preview,metrics,observe,mark,markProvider,rank,capture,commit,memoryVersion,changeFlags,
+  const changeFlags=(next:Flags)=>{const safe={...next,automatic:false};live.current.flags=safe;try{localStorage.setItem(flagKey,JSON.stringify(safe));setFlags(safe);}catch{}};
+  return {flags,scope,preview,metrics,workerStatus,debug,setDebug,lastAnalysis,isAssistanceEnabled:()=>live.current.flags.enabled&&live.current.flags.nlu&&live.current.flags.assistance&&!live.current.flags.shadow,observe,mark,markProvider,rank,capture,commit,memoryVersion,changeFlags,
     reset:async()=>{if(scope){const memory=await resetMemory(scope);if(live.current.scope===scope){live.current.memory=memory;setMemoryVersion(v=>v+1);}}},
     export:()=>scope?exportMemory(scope):Promise.reject(new Error('Sign in first')),
     import:async(json:string)=>{if(scope){const memory=await importMemory(scope,json);if(live.current.scope===scope){live.current.memory=memory;setMemoryVersion(v=>v+1);}}},

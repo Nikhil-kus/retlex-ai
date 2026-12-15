@@ -2,11 +2,13 @@
 import { useState } from 'react';
 import type { useIntelligence } from './use-intelligence';
 import type { Flags } from './memory';
-export function IntelligenceControls({engine,busy=false}:{engine:ReturnType<typeof useIntelligence>;busy?:boolean}) {
+import type { Span } from './coordinator';
+export type IntelligenceTrace={transcript:string;provider:string;productText:string;spans:Span[];primary:{name:string;productId?:string|null;quantity?:number;unit?:string;review:boolean}[];applied:string[];conflicts:string[];primaryMs:number;coordinatorMs:number};
+export function IntelligenceControls({engine,busy=false,trace}:{engine:ReturnType<typeof useIntelligence>;busy?:boolean;trace?:IntelligenceTrace|null}) {
   const [message,setMessage]=useState('');
   if(!engine.flags.enabled)return <div className="rounded-lg border border-slate-200 bg-white p-2">
     <p className="font-semibold">Retlex Intelligence (experimental)</p>
-    <p className="my-1 text-slate-600">Local review-only suggestions and learning from confirmed bills. Existing voice recognition stays unchanged.</p>
+    <p className="my-1 text-slate-600">Local customer draft assistance and learning from confirmed bills. Existing product recognition stays unchanged.</p>
     <button type="button" disabled={busy} onClick={()=>engine.changeFlags({...engine.flags,enabled:true,shadow:false,assistance:true,automatic:false})}
       className="rounded-md bg-indigo-600 px-3 py-2 font-semibold text-white disabled:opacity-50">Enable Intelligence test</button>
   </div>;
@@ -17,7 +19,7 @@ export function IntelligenceControls({engine,busy=false}:{engine:ReturnType<type
     <div className="flex flex-wrap gap-2 py-2">
       {controls.map(([key,label])=><label key={key}><input type="checkbox" disabled={busy} checked={engine.flags[key]} onChange={()=>toggle(key)}/> {label}</label>)}
       <span>Automatic billing: locked off</span>
-      <span>Local analyses: {engine.metrics.completed}; last: {engine.metrics.lastMs.toFixed(1)} ms (worker compute)</span>
+      <span>Local analyses: {engine.metrics.completed}; last: {engine.metrics.lastMs.toFixed(1)} ms (worker compute); {engine.workerStatus}</span>
     </div>
     <div className="flex flex-wrap gap-2">
       <button type="button" disabled={!engine.scope} onClick={()=>void engine.export().then(json=>{
@@ -30,6 +32,15 @@ export function IntelligenceControls({engine,busy=false}:{engine:ReturnType<type
       <button type="button" disabled={!engine.scope} onClick={()=>{if(window.confirm('Reset learning for this shop and account only?'))void engine.reset().then(()=>setMessage('Memory reset.')).catch(()=>setMessage('Reset failed.'));}}>Reset memory</button>
       <button type="button" disabled={busy} onClick={()=>engine.changeFlags({...engine.flags,enabled:false})} className="font-semibold text-indigo-700">Disable engine</button>
     </div>
+    <label className="block mt-2"><input type="checkbox" checked={engine.debug} onChange={()=>engine.setDebug(!engine.debug)}/> Developer debug (temporary, local)</label>
+    {engine.debug && <div className="max-h-56 overflow-y-auto rounded bg-slate-100 p-2 break-words">
+      <p>Worker/model: {engine.workerStatus}</p>
+      {trace&&<><p>Original ({trace.provider}): {trace.transcript}</p><p>Product input: {trace.productText||'(none)'}</p>
+        <p>Classified spans: {trace.spans.map(s=>s.kind+': '+(s.value||trace.transcript.slice(s.start,s.end))+' (explicit)').join(' / ')||'none'}</p>
+        <p>Primary cards: {trace.primary.map(c=>c.name+' x '+c.quantity+' '+c.unit+(c.review?' (review)':'')).join(' / ')||'none'}</p>
+        <p>Coordinator: populated {trace.applied.join(', ')||'none'}; preserved/uncertain {trace.conflicts.join(', ')||'none'}; {trace.primaryMs.toFixed(1)} ms primary; {trace.coordinatorMs.toFixed(1)} ms coordination</p></>}
+      {engine.lastAnalysis&&<><p>NLU intent: {engine.lastAnalysis.intent.intent}; classifier margin {engine.lastAnalysis.intent.margin.toFixed(2)}; {engine.lastAnalysis.ms.toFixed(1)} ms</p><p>NLU entities: {JSON.stringify(engine.lastAnalysis.customer)}</p><p>Learned candidates: {engine.lastAnalysis.products.flatMap(p=>p.candidates.filter(c=>c.source==='learned').map(c=>c.name)).join(', ')||'none'}</p></>}
+    </div>}
     {message&&<p role="status">{message}</p>}
   </details>;
 }
@@ -39,7 +50,7 @@ export function IntelligencePreview({engine,revision}:{engine:ReturnType<typeof 
   if(!a.products.length&&!Object.keys(a.customer).length&&!a.payment&&a.discount===undefined)return null;
   return <div className="mx-4 my-1 rounded-xl border border-slate-200 bg-slate-50 p-2 text-xs">
     <p className="font-semibold">Intelligence suggestions — review only</p>
-    {a.conflict&&<p className="text-amber-800">Check against the current bill. No changes have been applied.</p>}
+    {a.conflict&&<p className="text-amber-800">Check against the current bill. No products, payments or orders are automatically changed.</p>}
     {a.products.map((p,i)=><p key={i}>{p.kind}: {p.quantity} {p.unit} • {p.candidates.map(c=>c.name).join(' / ')||p.spoken}</p>)}
     {a.customer.name&&<p>Customer: {a.customer.name}</p>}
     {a.customer.phone&&<p>Mobile: {a.customer.phone}</p>}
