@@ -80,7 +80,12 @@ export function startCorrectionRecording(segmented = false) {
   const stop = () => {
     if (finished || stopping) return;
     stopping = true;
-    if (!node) { finish(); return; }
+    if (!node) {
+      // Automatic segmentation keeps its prior best-effort behavior. A manual
+      // hold released during setup needs an actionable message.
+      finish(undefined, segmented ? undefined : new Error('Microphone was still starting. Hold the card until the microphone is ready.'));
+      return;
+    }
     clearTimeout(timer);
     node.port.postMessage('flush');
     timer = setTimeout(() => finish(undefined, new Error('Could not finish recording. Hold the card to retry.')), 1500);

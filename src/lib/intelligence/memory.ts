@@ -3,9 +3,24 @@ import { normalizeVoiceName } from '../voice-product-matcher';
 export type Provider = 'browser' | 'vosk' | 'gnani' | 'android';
 export type Scope = { shopId: string; userId: string };
 export const scopeKey = (scope: Scope) => JSON.stringify([scope.shopId, scope.userId]);
-export type Flags = { enabled: boolean; shadow: boolean; learning: boolean; correction: boolean; nlu: boolean; assistance: boolean; automatic: boolean };
-export const defaults: Flags = { enabled: false, shadow: true, learning: true, correction: true, nlu: true, assistance: false, automatic: false };
+export type Flags = { enabled: boolean; shadow: boolean; learning: boolean; correction: boolean; nlu: boolean; assistance: boolean; automatic: boolean; contextual:boolean; knowledge:boolean; customerExtraction:boolean; productCoordination:boolean };
+export const defaults: Flags = { enabled: false, shadow: true, learning: true, correction: true, nlu: true, assistance: false, automatic: false, contextual:false, knowledge:true, customerExtraction:true, productCoordination:false };
 export const flagKey = 'retlex-intelligence:v1:flags';
+
+export function enableIntelligenceV2(flags: Flags, shadow = false): Flags {
+  return {
+    ...flags,
+    enabled: true,
+    shadow,
+    assistance: !shadow,
+    nlu: true,
+    automatic: false,
+    contextual: true,
+    knowledge: true,
+    customerExtraction: true,
+    productCoordination: !shadow,
+  };
+}
 export function readFlags(storage: Pick<Storage,'getItem'>): Flags {
   try {
     const raw = JSON.parse(storage.getItem(flagKey) || '{}');

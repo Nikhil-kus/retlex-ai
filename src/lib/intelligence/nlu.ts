@@ -2,6 +2,7 @@ import { parseVoiceItems } from '../voice-parser';
 import { createVoiceProductMatcher, voiceQuantityForProduct, type VoiceProduct, type MatchRequest } from '../voice-product-matcher';
 import { classify, type Model } from './classifier';
 import trained from './model.json';
+import type { ContextualAnalysis } from './v2/analyzer';
 import { partitionTranscript, type Span } from './coordinator';
 import { preferenceScores, type Memory, type Provider } from './memory';
 
@@ -9,7 +10,7 @@ export type CatalogueProduct = VoiceProduct & { stockQuantity?:number; category?
 export type Candidate={ id:string; name:string; score:number; source:'catalogue'|'learned' };
 export type ProductAction={kind:'add'|'remove'|'change'|'reference'|'exclude'; spoken:string; quantity:number; unit:string; candidates:Candidate[]; explicit:boolean; matchedId?:string};
 export type BillContext={billId:string;utteranceId:string;items:{id:string;quantity:number;unit:string}[]};
-export type Analysis={spans:Span[];productText:string;intent:ReturnType<typeof classify>; customer:{name?:string;phone?:string;address?:string}; products:ProductAction[]; discount?:number; payment?:{method?:'CASH'|'UPI'|'CARD'|'CREDIT';received?:number;balanceCredit?:boolean}; conflict:boolean; ms:number};
+export type Analysis={contextual?:ContextualAnalysis; contextualError?:string; spans:Span[];productText:string;intent:ReturnType<typeof classify>; customer:{name?:string;phone?:string;address?:string}; products:ProductAction[]; discount?:number; payment?:{method?:'CASH'|'UPI'|'CARD'|'CREDIT';received?:number;balanceCredit?:boolean}; conflict:boolean; ms:number};
 const model=trained as Model;
 const numbers:Record<string,number>={ek:1,do:2,teen:3,char:4,paanch:5,das:10,bees:20,pachas:50,one:1,two:2,three:3,five:5,ten:10,twenty:20,'एक':1,'दो':2,'तीन':3,'चार':4,'पांच':5,'दस':10,'बीस':20,'पचास':50};
 const number=(s:string)=>numbers[s.toLowerCase()]??Number(s);

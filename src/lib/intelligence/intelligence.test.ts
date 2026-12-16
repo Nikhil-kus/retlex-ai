@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createAnalyzer } from './nlu';
-import { emptyMemory,learn,preferenceScores,rankExisting,scopeKey,safeWord,evidenceKey,finalEvidence,validateMemory,readFlags,type Evidence } from './memory';
+import { emptyMemory,learn,preferenceScores,rankExisting,scopeKey,safeWord,evidenceKey,finalEvidence,validateMemory,readFlags,enableIntelligenceV2,type Evidence } from './memory';
 import { classify,train,type Model } from './classifier';
 import { training,validation,heldOut } from './dataset';
 import model from './model.json';
@@ -71,4 +71,10 @@ test('private local-only symbol metadata survives review but never enters JSON; 
 test('engine disabled by default, automatic actions cannot be enabled by tampered settings',()=>{
   assert.equal(readFlags({getItem:()=>null}).enabled,false);
   assert.equal(readFlags({getItem:()=>JSON.stringify({enabled:true,automatic:true})}).automatic,false);
+  const saved=readFlags({getItem:()=>JSON.stringify({learning:false,knowledge:false,customerExtraction:false,nlu:false})});
+  const assist=enableIntelligenceV2(saved);
+  assert.deepEqual(assist,{...saved,enabled:true,shadow:false,assistance:true,nlu:true,automatic:false,
+    contextual:true,knowledge:true,customerExtraction:true,productCoordination:true});
+  assert.deepEqual(enableIntelligenceV2(saved,true),{...assist,shadow:true,assistance:false,productCoordination:false});
+  assert.equal(saved.enabled,false);
 });

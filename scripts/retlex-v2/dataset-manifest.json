@@ -1,0 +1,56 @@
+{
+  "schema": "retlex-retail-2026-12-v2",
+  "seed": 28419,
+  "source": "Retlex checked-in read-only catalogue snapshot + curated glossary + synthetic utterances",
+  "splits": {
+    "train": {
+      "examples": 25000,
+      "categories": {
+        "order": 5000,
+        "customer": 3000,
+        "mixed": 5000,
+        "asr": 5000,
+        "correction": 2000,
+        "variant": 3000,
+        "chatter": 2000
+      },
+      "product_families": 384,
+      "sha256": "b47746a180dd8991a5939cc03c256354dff9f77ae6c59cf4085872c9b61be3d1"
+    },
+    "validation": {
+      "examples": 630,
+      "categories": {
+        "order": 90,
+        "customer": 90,
+        "mixed": 90,
+        "asr": 90,
+        "correction": 90,
+        "variant": 90,
+        "chatter": 90
+      },
+      "product_families": 52,
+      "sha256": "319bc90750552eee689f4b37d91184fff8767669a438ef4012e9d81df0979d50"
+    },
+    "heldout": {
+      "examples": 1050,
+      "categories": {
+        "order": 150,
+        "customer": 150,
+        "mixed": 150,
+        "asr": 150,
+        "correction": 150,
+        "variant": 150,
+        "chatter": 150
+      },
+      "product_families": 97,
+      "sha256": "fe009cc29881f39b869a748f6d49bfafce7fe2c4847e502df994dee42b5825a3"
+    }
+  },
+  "knowledge": {
+    "rows": 750,
+    "unique_names": 745,
+    "unique_aliases": 515,
+    "mapped_brands": 23,
+    "categories": 32
+  }
+}
