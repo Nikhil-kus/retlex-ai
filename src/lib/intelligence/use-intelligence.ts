@@ -3,6 +3,7 @@ import { useEffect,useRef,useState } from 'react';
 import { defaults,flagKey,readFlags,enableIntelligenceV2,scopeKey,emptyMemory,safeWord,learn,preferenceScores,rankExisting,evidenceKey,finalEvidence,type Provider,type Flags,type EvidenceCard } from './memory';
 import type { Analysis,CatalogueProduct,BillContext } from './nlu';
 import type { WorkerInput } from './worker';
+import type { CandidateTarget } from './v2/candidate-disposition';
 import { learnedReviewCandidates } from './v2/catalogue-reconciliation';
 import { canCorrectProductByVoice } from '../voice-review';
 import { loadMemory,updateMemory,resetMemory,exportMemory,importMemory } from './storage';
@@ -62,7 +63,7 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
     void loadMemory(scope).then(memory=>{if(!canceled&&live.current.scope===scope){live.current.memory=memory;setMemoryVersion(v=>v+1);}}).catch(()=>{});
     return()=>{canceled=true;live.current.scope='';clear();worker.current?.terminate();worker.current=null;indexed.current=null;};
   },[scope,flags]);
-  const observe=(transcript:string,provider:Provider,key:string,items:BillContext['items'],applyContext?:(analysis:Analysis)=>void)=>{
+  const observe=(transcript:string,provider:Provider,key:string,items:BillContext['items'],applyContext?:(analysis:Analysis)=>void,targets?:CandidateTarget[])=>{
     const current=live.current;
     clear();setPreview(null);
     if(!current.flags.enabled||!current.flags.nlu||!transcript.trim())return;
@@ -88,7 +89,7 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
             if(data.result){setMetrics(m=>({completed:m.completed+1,lastMs:data.result!.ms}));setLastAnalysis(data.result);setWorkerStatus('ready');}else setWorkerStatus('worker/model error');
             if(data.result&&live.current.flags.assistance&&!live.current.flags.shadow){
               setPreview({key:resultKey,analysis:data.result});
-              if(live.current.flags.contextual && live.current.flags.customerExtraction && data.result.contextual) apply?.(data.result);
+              if(live.current.flags.contextual && data.result.contextual) apply?.(data.result);
             }
           };
           w.onerror=()=>{setWorkerStatus('worker initialization error');clear();w.terminate();if(worker.current===w){worker.current=null;indexed.current=null;}};
@@ -97,7 +98,7 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
           const init:WorkerInput={kind:'init',catalogue:catalogue.slice(0,10000).map(p=>({id:p.id,name:p.name,localName:p.localName,localAliases:p.localAliases,baseUnit:p.baseUnit,baseQuantity:p.baseQuantity,packetWeight:p.packetWeight,packetUnit:p.packetUnit,price:p.price,category:p.category,stockQuantity:p.stockQuantity}))};
           worker.current.postMessage(init);indexed.current=catalogue;
         }
-        const request:WorkerInput={kind:'analyze',id,transcript,provider,memory:live.current.memory,correction:current.flags.correction,context,contextual:current.flags.contextual,knowledge:current.flags.knowledge};
+        const request:WorkerInput={kind:'analyze',id,transcript,provider,memory:live.current.memory,correction:current.flags.correction,context,contextual:current.flags.contextual,knowledge:current.flags.knowledge,targets};
         worker.current.postMessage(request);
       }catch{setWorkerStatus('worker dispatch error');clear();worker.current?.terminate();worker.current=null;indexed.current=null;}
     },0);

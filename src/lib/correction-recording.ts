@@ -34,6 +34,8 @@ export function startCorrectionRecording(segmented = false) {
   let ready = false;
   let signalReady!: () => void;
   const initialized = new Promise<void>(resolve => { signalReady = resolve; });
+  let signalStarted!:()=>void;
+  const started=new Promise<void>(resolve=>{signalStarted=resolve;});
   let previousEnd = 0;
   const markStart = () => {
     // Browser speech events arrive after onset. Include a short pre-roll, bounded by the previous clip.
@@ -61,6 +63,7 @@ export function startCorrectionRecording(segmented = false) {
     ready = false;
     samples.fill(0);
     signalReady();
+    signalStarted();
     clearTimeout(timer);
     stream?.getTracks().forEach(track => track.stop());
     node?.port.close();
@@ -73,7 +76,7 @@ export function startCorrectionRecording(segmented = false) {
     if (count >= SAMPLE_RATE / 10) {
       finish(encodeWav(samples, count));
     } else {
-      finish();
+      finish(undefined,segmented?undefined:new Error('The recording was too short. Wait for the microphone-ready message, then speak before releasing.'));
     }
   };
 
@@ -102,10 +105,11 @@ export function startCorrectionRecording(segmented = false) {
       stream = microphone;
       await context.audioWorklet.addModule('/voice/vosk-capture.js');
       if (finished) return;
-      node = new AudioWorkletNode(context, 'retlex-vosk-capture', { processorOptions: { shortBlocks: segmented } });
+      node = new AudioWorkletNode(context, 'retlex-vosk-capture', { processorOptions: { shortBlocks: true } });
       node.port.onmessage = ({ data }) => {
         if (finished) return;
         if (data.audio) {
+          if(!count&&data.audio.length)signalStarted();
           for (const sample of data.audio as Float32Array) {
             samples[(count++) % MAX_SAMPLES] = Math.round(Math.max(-1, Math.min(1, sample)) * 32767);
             if (!segmented && count === MAX_SAMPLES) { complete(); return; }
@@ -126,5 +130,5 @@ export function startCorrectionRecording(segmented = false) {
     }
   })();
 
-  return { initialized, audio, stop, markStart, takeClip, track: () => ready ? stream?.getAudioTracks()[0] : undefined, abort: () => finish() };
+  return { initialized, started, audio, stop, markStart, takeClip, track: () => ready ? stream?.getAudioTracks()[0] : undefined, abort: () => finish() };
 }

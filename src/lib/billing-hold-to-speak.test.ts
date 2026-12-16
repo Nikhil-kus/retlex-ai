@@ -7,6 +7,9 @@ import { parseVoiceItems } from './voice-parser';
 import { createVoiceProductMatcher, normalizeVoiceName, voiceQuantityForProduct } from './voice-product-matcher';
 import { canCorrectProductByVoice } from './voice-review';
 import { partitionTranscript, applyEmptyCustomer } from './intelligence/coordinator';
+import { createContextualRuntime, type ModelFile } from './intelligence/v2/contextual-runtime';
+import { candidateDecisions, type CandidateTarget } from './intelligence/v2/candidate-disposition';
+import { dismissUnconfirmedCards, gatherCandidateTargets } from './intelligence/v2/candidate-disposition';
 
 // Exercise the actual page handlers with browser recognition events under our control.
 const source = readFileSync('src/components/pages/BillingWorkspace.tsx', 'utf8');
@@ -29,7 +32,7 @@ function setup() {
   const original = { name: 'wrong name', productId: null, price: 0, quantity: 3, unit: 'pc', parsedQty: 3, parsedUnit: 'pc', hasExplicitQty: true };
   const scope: any = {
       intelligence: { flags: { enabled: false }, isAssistanceEnabled:()=>true, observe:(text:string)=>scope.intelligenceObserved.push(text), debug:false, rank: (_item:any, suggestions:any) => suggestions, mark: (_original:any, chosen:any) => chosen, markProvider: (card:any) => card, capture: () => null, commit: () => {} },
-    partitionTranscript, voiceCatalogue:{exact:()=>[]}, customerRevisionRef: {current:0}, cart: [],
+    partitionTranscript, gatherCandidateTargets, dismissUnconfirmedCards, pendingPhoneRef:{current:null}, voiceCatalogue:{exact:()=>[]}, customerRevisionRef: {current:0}, cart: [],
     customerDraft: {name:'',phone:'',address:''}, intelligenceObserved: [] as string[],
     setIntelligenceKey:()=>{}, setIntelligenceTrace:()=>{},
     applyIntelligenceCustomer:(values:any)=>{const result=applyEmptyCustomer(scope.customerDraft,values);scope.customerDraft=result.draft;return result;},
@@ -965,4 +968,35 @@ test('v2 strips the billing command verb from a draft name and routes grouped mo
   h.finish('बिल बना दो कविता शर्मा मोबाइल नंबर है 98765 43210 दो किलो चावल');
   assert.deepEqual(h.scope.customerDraft,{name:'कविता शर्मा',phone:'9876543210',address:''});
   assert.deepEqual(h.scope.reviewItems.map((item:any)=>[item.productId,item.quantity]),[['rice',2]]);
+});
+
+test('actual billing handlers apply late model decisions only to the exact unresolved card',()=>{
+  const h=conversationSetup();
+  h.scope.intelligence.flags={...h.scope.intelligence.flags,contextual:true,productCoordination:true};
+  h.scope.reviewItems=[h.unchanged];
+  const model=createContextualRuntime(JSON.parse(readFileSync('public/intelligence-v2/candidate-model.json','utf8')) as ModelFile);
+  let complete:(()=>void)|undefined;
+  h.scope.intelligence.observe=(text:string,_provider:string,_key:string,_items:unknown,apply:(value:unknown)=>void,targets:CandidateTarget[])=>{
+    const decisions=candidateDecisions(text,targets,model,()=>false);
+    assert.equal(decisions.length,1);
+    assert.equal(decisions[0].action,'dismiss');
+    complete=()=>apply({contextual:{customer:{},products:[],candidateDecisions:decisions}});
+  };
+  h.finish('क्या आप मेरी आवाज सुन पा रहे हैं');
+  assert.equal(h.scope.reviewItems.length,2);
+  assert.equal(h.scope.reviewItems[1].needsMatchReview,true);
+  assert.ok(complete);
+  complete();
+  assert.deepEqual(h.scope.reviewItems.map((c:any)=>c.productId),['existing']);
+});
+
+test('v2 joins confirmed phone context over consecutive holds without producing a quantity',()=>{
+  const h=conversationSetup();
+  h.scope.intelligence.flags={...h.scope.intelligence.flags,contextual:true,productCoordination:true};
+  h.finish('मोबाइल नंबर है 98765');
+  assert.equal(h.scope.customerDraft.phone,'');
+  assert.deepEqual(h.scope.reviewItems,[]);
+  h.finish('43210');
+  assert.equal(h.scope.customerDraft.phone,'9876543210');
+  assert.deepEqual(h.scope.reviewItems,[]);
 });

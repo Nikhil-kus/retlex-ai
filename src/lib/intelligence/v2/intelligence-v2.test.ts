@@ -140,3 +140,37 @@ test('learned review suggestions require current stock and a compatible spoken q
   assert.deepEqual(learnedReviewCandidates(shelf,scores,[shelf[0]],2,'kg'),[]);
   assert.deepEqual(learnedReviewCandidates(shelf,new Map(),[],2,'kg'),[]);
 });
+
+test('candidate decisions preserve ambiguity, protected dialogue-like products and edited cards',async()=>{
+  const {candidateDecisions,dismissUnconfirmedCards,gatherCandidateTargets}=await import('./candidate-disposition');
+  const text='क्या आप मेरी आवाज सुन पा रहे हैं';
+  const model=createContextualRuntime(JSON.parse(readFileSync('public/intelligence-v2/candidate-model.json','utf8')) as ModelFile);
+  const card={voiceId:'u1:c1',voiceRevision:'r1',spokenWord:text,needsMatchReview:true,productId:null as string|null};
+  const decisions=candidateDecisions(text,gatherCandidateTargets(text,[card]),model,()=>false);
+  assert.equal(decisions[0].action,'dismiss');
+  assert.equal(dismissUnconfirmedCards([card],decisions).length,0);
+  const protectedProduct=candidateDecisions(text,gatherCandidateTargets(text,[card]),model,phrase=>phrase==='आवाज');
+  assert.equal(protectedProduct[0].action,'keep');
+  assert.equal(dismissUnconfirmedCards([{...card,voiceRevision:'r2'}],decisions).length,1);
+  assert.equal(dismissUnconfirmedCards([{...card,productId:'confirmed'}],decisions).length,1);
+  assert.deepEqual(gatherCandidateTargets(text+', '+text,[card]),[]);
+  const unknown='रतनजोत का तेल';
+  assert.equal(candidateDecisions(unknown,gatherCandidateTargets(unknown,[{...card,spokenWord:unknown}]),model,()=>false)[0].action,'keep');
+});
+
+test('exact required Hindi examples preserve billing content and clean name boundaries',()=>{
+  const route={isProduct:()=>false};
+  const examples = [
+    ['अरे भैया मेरी बात सुनो।',{},''],
+    ['बिल बना दो कविता शर्मा।',{name:'कविता शर्मा'},''],
+    ['कस्टमर का नाम है कविता शर्मा।',{name:'कविता शर्मा'},''],
+    ['ग्राहक का नाम राहुल है',{name:'राहुल'},''],
+    ['पता जबलपुर।',{address:'जबलपुर'},''],
+    ['एड्रेस गांधीनगर भोपाल।',{address:'गांधीनगर भोपाल'},''],
+  ] as const;
+  for(const [text,customer,productText] of examples){
+    const result=partitionTranscript(text,route);
+    assert.deepEqual(result.customer,customer,text);
+    assert.equal(result.productText,productText,text);
+  }
+});

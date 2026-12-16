@@ -13,6 +13,7 @@ import { IntelligenceControls, IntelligencePreview, type IntelligenceTrace } fro
 import { partitionTranscript, applyEmptyCustomer, type CustomerFields } from '@/lib/intelligence/coordinator';
 import { attachContextualSuggestions } from '@/lib/intelligence/v2/catalogue-reconciliation';
 import { createCatalogueLookup } from '@/lib/intelligence/v2/product-knowledge';
+import { dismissUnconfirmedCards, gatherCandidateTargets } from '@/lib/intelligence/v2/candidate-disposition';
 import { correctionHeaders, signInForCorrection } from '@/lib/correction-headers';
 import { startCorrectionRecording } from '@/lib/correction-recording';
 
@@ -132,6 +133,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   // Toast: id of the product just pinned as default (auto-clears after 1.5s)
   const [pinnedProductId, setPinnedProductId] = useState<string | null>(null);
   // Quantity selector sheet: index of the review item whose picker is open (null = closed)
+  const pendingPhoneRef=useRef<{digits:string;revision:number;expires:number}|null>(null);
   const [qtyPickerIdx, setQtyPickerIdx] = useState<number | null>(null);
   // Suggestion panel: index of the review item whose suggestion panel is open (null = closed)
   const [openSuggestionIdx, setOpenSuggestionIdx] = useState<number | null>(null);
@@ -486,7 +488,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     correctionRef.current = session;
     setCorrectingItemIdx(idx);
     setVoiceMessage('Starting correction microphone…');
-    void recording.initialized?.then(() => {
+    void (recording.started ?? recording.initialized)?.then(() => {
       if (correctionRef.current === session && !request.signal.aborted && recording.track?.()) {
         setVoiceMessage('Correction microphone ready. Say the product name.');
       }
@@ -523,9 +525,13 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         return;
       }
 
+      if (typeof result.transcript !== 'string' || !result.transcript.trim()) {
+        setVoiceMessage('Audio was recorded, but the correction service returned no words. Hold the card and repeat the product name.');
+        return;
+      }
       const corrected = processVoiceTextToItems(result.transcript).items;
       if (corrected.length !== 1) {
-        setVoiceMessage(corrected.length ? 'Say only one product to correct this card.' : 'No speech heard. Hold the card and repeat the product name.');
+        setVoiceMessage(corrected.length ? 'Say only one product to correct this card.' : 'The recording did not contain a usable product name. Hold the card and repeat just the product.');
         return;
       }
       let replacement = corrected[0];
@@ -587,7 +593,9 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     const intelligenceEnabled = intelligence.flags.enabled && intelligence.flags.nlu;
     const assistance = intelligenceEnabled && intelligence.flags.assistance && !intelligence.flags.shadow;
     const useConversationalRouting = intelligence.flags.contextual && intelligence.flags.productCoordination;
-    const conversation = useConversationalRouting ? {isProduct:(phrase:string)=>voiceCatalogue.exact(phrase).length>0} : undefined;
+    const pendingPhone = useConversationalRouting ? pendingPhoneRef.current : null;
+    const previousPhone=pendingPhone&&pendingPhone.expires>Date.now()&&pendingPhone.revision===customerRevisionRef.current ? pendingPhone.digits : undefined;
+    const conversation=useConversationalRouting ? {isProduct:(phrase:string)=>voiceCatalogue.exact(phrase).length>0,previousPhone} : undefined;
     const utteranceId = intelligenceEnabled ? crypto.randomUUID() : '';
     const customerRevision = assistance ? customerRevisionRef.current : -1;
     if (intelligenceEnabled) setIntelligenceKey('');
@@ -640,22 +648,31 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       if (!intelligenceEnabled || request.signal.aborted || automaticRef.current !== request || !text.trim()) return;
       const start = performance.now();
       const parsed = partitionTranscript(text, conversation);
-      const result = assistance && intelligence.flags.customerExtraction !== false && intelligence.isAssistanceEnabled() && customerRevisionRef.current === customerRevision
+      const draftIsCurrent=customerRevisionRef.current===customerRevision;
+      const result = assistance && intelligence.flags.customerExtraction !== false && intelligence.isAssistanceEnabled() && draftIsCurrent
         ? applyIntelligenceCustomer(parsed.customer) : {applied:[],conflicts:Object.keys(parsed.customer)};
+      if(useConversationalRouting)pendingPhoneRef.current=assistance&&parsed.phoneFragment&&
+        draftIsCurrent&&intelligence.flags.customerExtraction!==false
+        ? {digits:parsed.phoneFragment,expires:Date.now()+20_000,revision:customerRevisionRef.current} : null;
       if (assistance && intelligence.flags.customerExtraction !== false && parsed.phoneUnclear && !parsed.customer.phone) {
         setVoiceMessage('I heard part of the mobile number. Say all 10 digits again or enter it in the draft.');
       }
       setIntelligenceKey(id);
+      const targets=useConversationalRouting ? gatherCandidateTargets(text,[...unconfirmedCards]) : undefined;
       intelligence.observe(text, provider, id, cart.filter(i=>i.productId).map(i=>({id:i.productId,quantity:i.quantity,unit:i.unit})), analysis => {
-        if(request.signal.aborted || automaticRef.current !== request || customerRevisionRef.current !== customerRevision || !intelligence.isAssistanceEnabled()) return;
+        if(request.signal.aborted || automaticRef.current !== request || !intelligence.isAssistanceEnabled()) return;
         const resolved=analysis.contextual?.customer;
         // Worker values are admitted only after deterministic validation in the worker.
-        if(resolved)applyIntelligenceCustomer(resolved);
+        if(resolved&&intelligence.flags.customerExtraction!==false&&customerRevisionRef.current===customerRevision)applyIntelligenceCustomer(resolved);
         if(intelligence.flags.productCoordination&&analysis.contextual&&unconfirmedCards.size){
           const proposals=analysis.contextual.products;
-          if(proposals.length)setReviewItems(items=>attachContextualSuggestions(items,unconfirmedCards,proposals,catalog));
+          const decisions=analysis.contextual.candidateDecisions??[];
+          if(decisions.length||proposals.length)setReviewItems(items=>{
+            const retained=decisions.length?dismissUnconfirmedCards(items,decisions):items;
+            return proposals.length?attachContextualSuggestions(retained,unconfirmedCards,proposals,catalog):retained;
+          });
         }
-      });
+      },targets);
       if (intelligence.debug) setIntelligenceTrace({transcript:text,provider,productText:parsed.productText,spans:parsed.spans,primary:primaryTrace,
         applied:result.applied,conflicts:result.conflicts,primaryMs,coordinatorMs:performance.now()-start});
     };
@@ -881,8 +898,9 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                 const baseCount = baseReviewItemsRef.current.length;
                 if (intelligence.flags.enabled) {
                   const observed = finalItems.slice(baseCount).map(item => intelligence.markProvider(item, voiceEngine.engine));
-                  const freshCards=automatic ? automatic.cards(observed) : observed;
-                  if(intelligence.flags.contextual&&intelligence.flags.productCoordination) unconfirmedCards=new Set(freshCards);
+                  const freshCards=automatic ? automatic.cards(observed) : useConversationalRouting
+                    ? observed.map(item=>({...item,voiceId:crypto.randomUUID(),voiceRevision:crypto.randomUUID()})) : observed;
+                  if(useConversationalRouting) unconfirmedCards=new Set(freshCards);
                   setReviewItems([...finalItems.slice(0, baseCount), ...freshCards]);
                 } else {
                   setReviewItems(automatic ? [...finalItems.slice(0, baseCount), ...automatic.cards(finalItems.slice(baseCount))] : finalItems);

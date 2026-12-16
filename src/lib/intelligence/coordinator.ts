@@ -5,7 +5,7 @@ import { findConversationalSpans } from './v2/conversation';
  */
 export type CustomerFields={name?:string;phone?:string;address?:string};
 export type Span={start:number;end:number;kind:'customer-name'|'mobile'|'address'|'filler'|'billing-instruction';value?:string;confidence:'explicit';join?:'space';completeness?:'locality'|'address'};
-export type Partition={original:string;productText:string;customer:CustomerFields;spans:Span[];phoneUnclear?:boolean};
+export type Partition={original:string;productText:string;customer:CustomerFields;spans:Span[];phoneUnclear?:boolean;phoneFragment?:string};
 const word='[\\p{L}\\p{M}]';
 const edge='(?<![\\p{L}\\p{M}\\d])';
 const end='(?![\\p{L}\\p{M}\\d])';
@@ -21,7 +21,7 @@ const hindiGroups='शून्य एक दो तीन चार पाँ�
 const groups:Record<string,string>=Object.fromEntries(hindiGroups.map((word,i)=>[word,String(i)]));
 const englishTens:Record<string,number>={twenty:20,thirty:30,forty:40,fifty:50,sixty:60,seventy:70,eighty:80,ninety:90};
 const englishTeens:Record<string,string>={ten:'10',eleven:'11',twelve:'12',thirteen:'13',fourteen:'14',fifteen:'15',sixteen:'16',seventeen:'17',eighteen:'18',nineteen:'19'};
-export function normalizeMobile(value:string):string|undefined {
+export function normalizePhoneDigits(value:string):string|undefined {
  const tokens=numeric(value.toLowerCase()).replace(/^\+91\s*/,'').split(/[\s-]+/).filter(Boolean);
  let phone='';
  for(let i=0;i<tokens.length;i++){
@@ -37,13 +37,28 @@ export function normalizeMobile(value:string):string|undefined {
    }
    if(phone.length>10)return;
  }
- return /^[6-9]\d{9}$/.test(phone)?phone:undefined;
+ return phone||undefined;
+}
+export function normalizeMobile(value:string):string|undefined {
+ const digits=normalizePhoneDigits(value);
+ return digits&&/^[6-9]\d{9}$/.test(digits)?digits:undefined;
 }
 const fillerWhole=new RegExp('^(?:[\\s,;.?!]*(?:'+prefix+'|ji|theek hai|thik hai|okay|ok|yes|जी|ठीक है|अच्छा|ओके))+[\\s,;.?!]*$','iu');
-type ConversationalContext = { isProduct: (text: string) => boolean };
+type ConversationalContext = { isProduct: (text: string) => boolean; previousPhone?:string };
 export function partitionTranscript(original:string, conversation?:ConversationalContext):Partition{
  const customer:CustomerFields={},spans:Span[]=[];
  let phoneUnclear=false;
+ let phoneFragment:string|undefined;
+ if(conversation?.previousPhone){
+   const continuation=normalizePhoneDigits(original.trim().replace(/[।,.!?]+$/u,''));
+   if(continuation){
+     const progress=(conversation.previousPhone==='pending'?'':conversation.previousPhone)+continuation;
+     const combined=normalizeMobile(continuation)||normalizeMobile(progress);
+     return {original,productText:'',customer:combined?{phone:combined}:{},
+       spans:[{start:0,end:original.length,kind:'mobile',value:combined,confidence:'explicit'}],
+       ...(combined?{}:{phoneUnclear:true,phoneFragment:progress.length<10?progress:undefined})};
+   }
+ }
  if(!original.trim()||original.length>2000)return {original,productText:original,customer,spans};
  // Clauses must be explicitly signalled. Mask only their proven spans.
  const add=(start:number,endAt:number,kind:Span['kind'],value?:string,join?:'space')=>{
@@ -73,7 +88,7 @@ export function partitionTranscript(original:string, conversation?:Conversationa
    if(name&&!badName.test(name)&&(/^(?:बिल|bill)\s+(?:बना|bana)/iu.test(m[0])||new RegExp(marker,'iu').test(m[0])))set('name',name,m,'customer-name');
  }
  const boundary='(?=\\s+(?:'+join+'|hai|है|is|address|एड्रेस|अड्रेस|पता|mobile|number|phone|मोबाइल|नंबर)'+end+'|[,;.!?।]|$)';
- for(const m of original.matchAll(new RegExp(edge+'(?:customer\\s+name(?:\\s+is)?|customer\\s+ka\\s+naam|ग्राहक\\s+का\\s+नाम|नाम|(?:prepare|make|create)\\s+(?:(?:the|a)\\s+)?bill\\s+for|bill\\s+for)\\s*:?\\s*('+NAME+')'+boundary,'giu'))){
+ for(const m of original.matchAll(new RegExp(edge+'(?:customer\\s+name(?:\\s+is)?|customer\\s+ka\\s+naam|(?:ग्राहक|कस्टमर)\\s+का\\s+नाम|नाम|(?:prepare|make|create)\\s+(?:(?:the|a)\\s+)?bill\\s+for|bill\\s+for)\\s*:?\\s*('+NAME+')'+boundary+(conversation?'(?:\\s+(?:hai|hain|is|है|हैं)'+end+')?':''),'giu'))){
    const name=stripNameVerb(cleanName(m[1]));if(name&&!badName.test(name))set('name',name,m,'customer-name');
  }
  // Explicit mobile cues only: digit groups and spoken single digits.
@@ -95,7 +110,7 @@ export function partitionTranscript(original:string, conversation?:Conversationa
      }
      if(!values.length){
        if(/^(?:$|[,;।!?])/u.test(original.slice(cursor))&&!conversation.isProduct(m[0].trim())){
-         if(add(m.index!,cursor,'mobile'))phoneUnclear=true;
+         if(add(m.index!,cursor,'mobile')){phoneUnclear=true;phoneFragment='pending';}
        }
        continue;
      }
@@ -104,7 +119,7 @@ export function partitionTranscript(original:string, conversation?:Conversationa
      if(value&&customer.phone&&customer.phone!==value)continue;
      if(add(m.index!,cursor+(tail?.[0].length??0),'mobile',value)){
        if(value)customer.phone=value;
-       else phoneUnclear=true;
+       else {phoneUnclear=true;phoneFragment=normalizePhoneDigits(values.join(' '));}
      }
    }
  }
@@ -146,7 +161,7 @@ export function partitionTranscript(original:string, conversation?:Conversationa
  const withoutConnectors=residual.replace(new RegExp(edge+join+end,'giu'),' ').trim();
  if(fillerWhole.test(withoutConnectors)||(!withoutConnectors.replace(/[\s,;.?!।]/g,'')&&spans.length>0)){
    if(!spans.length&&fillerWhole.test(original))add(0,original.length,'filler');
-   return {original,productText:'',customer,spans:spans.sort((a,b)=>a.start-b.start),...(phoneUnclear&&{phoneUnclear})};
+   return {original,productText:'',customer,spans:spans.sort((a,b)=>a.start-b.start),...(phoneUnclear&&{phoneUnclear,phoneFragment})};
  }
  if(!spans.length)return {original,productText:original,customer,spans};
  // Cleanup only leading conversational fillers at a clause boundary.
@@ -156,7 +171,7 @@ export function partitionTranscript(original:string, conversation?:Conversationa
  const connector = new RegExp('^(?:'+join+')'+end+'\\s*|\\s+'+edge+join+'$','giu');
  productText=productText.split(/[,;।]+/u).map(piece=>piece.trim().replace(connector,'').trim())
    .filter(piece=>/[\p{L}\p{M}\p{N}]/u.test(piece)).join(', ');
- return {original,productText,customer,spans:spans.sort((a,b)=>a.start-b.start),...(phoneUnclear&&{phoneUnclear})};
+ return {original,productText,customer,spans:spans.sort((a,b)=>a.start-b.start),...(phoneUnclear&&{phoneUnclear,phoneFragment})};
 }
 export function applyEmptyCustomer<T extends {name:string;phone:string;address?:string}>(current:T,values:CustomerFields):{draft:T;applied:(keyof CustomerFields)[];conflicts:(keyof CustomerFields)[]}{
  const draft={...current},applied:(keyof CustomerFields)[]=[],conflicts:(keyof CustomerFields)[]=[];

@@ -1,0 +1,14 @@
+{
+  "training_examples": 2072,
+  "initial_model": "retlex-retail-v2.1",
+  "holdout": {
+    "set_size": 42,
+    "correct_roles": 31,
+    "conversation_suppressed": 5,
+    "conversation_total": 16,
+    "products_suppressed": 0,
+    "product_total": 12,
+    "other_non_conversation_suppressed": 0
+  },
+  "bytes": 195501
+}

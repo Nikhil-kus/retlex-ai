@@ -8,6 +8,8 @@ const announcements = new RegExp(wordEdge +
   '(?:(?:अब|अभी|ऑर्डर|आर्डर|order|आपको|aapko|ab)\\s+){0,3}' +
   '(?:बोलने|बताने|bolne|batane)\\s+(?:जा\\s+रह[ाीे]|ja\\s+rah[ai])' +
   '(?:\\s+(?:हूँ|हूं|हुं|है|हैं|hoon|hun|hu|hai))?' + wordEnd, 'giu');
+const listenRequest = new RegExp(wordEdge +
+  '(?:मेरी\\s+बात\\s+(?:(?:ध्यान\\s+से|तो|ज़रा|जरा)\\s+)?(?:सुनो|सुनिए|सुनिये)|meri\\s+baat\\s+(?:suno|suniye))'+wordEnd,'giu');
 const requestWords = new RegExp(wordEdge +
   '(?:मुझे|mujhe|मेरे\\s+लिए|mere\\s+liye|दे\\s+(?:दो|दीजिए|दीजिये)|de\\s+(?:do|dijiye|dijie)|give\\s+me)' +
   wordEnd, 'giu');
@@ -20,7 +22,7 @@ export function findConversationalSpans(
   isProduct: (phrase: string) => boolean,
 ): ConversationSpan[] {
   const spans: ConversationSpan[] = [];
-  for (const match of text.matchAll(announcements)) {
+  for (const match of [...text.matchAll(announcements),...text.matchAll(listenRequest)]) {
     const start = match.index!;
     const end = start + match[0].length;
     const before = text.slice(0, start).split(clauseBreak).at(-1) ?? '';

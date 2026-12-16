@@ -44,6 +44,10 @@ export function IntelligenceControls({engine,busy=false,trace}:{engine:ReturnTyp
       {engine.lastAnalysis?.contextualError&&<p>{engine.lastAnalysis.contextualError}</p>}
       {engine.lastAnalysis?.contextual&&<div>
         <p>Model {engine.lastAnalysis.contextual.modelVersion}, {engine.lastAnalysis.contextual.ms.toFixed(1)} ms inference, {engine.lastAnalysis.contextual.totalMs.toFixed(1)} ms with catalogue.</p>
+        {engine.lastAnalysis.contextual.candidateDecisions?.length ? <p>
+          Candidate analysis {engine.lastAnalysis.contextual.candidateAnalysisMs?.toFixed(1)} ms · {engine.lastAnalysis.contextual.candidateDecisions.map(d=>
+            trace?.transcript.slice(d.start,d.end)+' '+d.role+' '+Math.round(d.confidence*100)+'% · '+d.reason).join(' / ')}
+        </p> : null}
         <p>Contextual intents {engine.lastAnalysis.contextual.intents.map(i=>i.name+' '+Math.round(i.confidence*100)+'%').join(', ')}</p>
         <p>Contextual spans {engine.lastAnalysis.contextual.spans.map(s=>s.tag+' '+s.text+' '+Math.round(s.confidence*100)+'%').join(' / ')}</p>
         <p>Product evidence {engine.lastAnalysis.contextual.products.map(p=>p.text+' → '+p.candidates.map(c=>c.name+' ('+c.evidence+')').join(', ')).join(' / ')}</p>

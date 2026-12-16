@@ -6,6 +6,7 @@ import type { CatalogueProduct } from '../nlu';
 import { createContextualRuntime, type ContextPrediction, type ModelFile } from './contextual-runtime';
 import { adjacentSlots, createCatalogueLookup, createProductKnowledge, discoverTerms, type KnowledgeFile } from './product-knowledge';
 import type { TranscriptEvent } from './transcript';
+import { classifyReviewCandidates, type CandidateTarget, type CandidateDecision } from './candidate-disposition';
 
 export type ContextualProduct = {
   text: string;
@@ -22,6 +23,8 @@ export type ContextualAnalysis = ContextPrediction & {
   customer: CustomerFields;
   products: ContextualProduct[];
   status?: string;
+  candidateDecisions?:CandidateDecision[];
+  candidateAnalysisMs?:number;
 };
 
 type Runtime = ReturnType<typeof createContextualRuntime>;
@@ -49,7 +52,7 @@ export function createContextualAnalyzer(catalogue: CatalogueProduct[]) {
   const index = createCatalogueLookup(catalogue);
   const byId = new Map(catalogue.map(product => [product.id, product]));
   let matcher: ReturnType<typeof createVoiceProductMatcher<CatalogueProduct>> | undefined;
-  return async (event: TranscriptEvent, memory: Memory, knowledgeEnabled: boolean, correctionEnabled: boolean): Promise<ContextualAnalysis> => {
+  return async (event: TranscriptEvent, memory: Memory, knowledgeEnabled: boolean, correctionEnabled: boolean, targets:readonly CandidateTarget[]=[]): Promise<ContextualAnalysis> => {
     const start = performance.now();
     const [predict, knowledge] = await Promise.all([
       loadRuntime(),
@@ -104,7 +107,10 @@ export function createContextualAnalyzer(catalogue: CatalogueProduct[]) {
         unit:unitMentioned?parsed?.unit:undefined, variant, explicit, knowledge:known, candidates});
       if(products.length===12)break;
     }
-    return {...inference, totalMs: performance.now() - start, customer, products,
+    const candidateStart=performance.now();
+    const decisions=await classifyReviewCandidates(event.text,targets,
+      phrase=>index.exact(phrase).length>0||Boolean(knowledge?.names(phrase).length)).catch(()=>undefined);
+    return {...inference,candidateDecisions:decisions,candidateAnalysisMs:performance.now()-candidateStart,totalMs: performance.now() - start, customer, products,
       status:knowledgeEnabled&&!knowledge?'Product knowledge unavailable':undefined};
   };
 }
