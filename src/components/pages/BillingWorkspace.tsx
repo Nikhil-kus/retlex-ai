@@ -1162,9 +1162,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const [searchResults, setSearchResults] = useState<any[]>([]);
   const [searchSuggestions, setSearchSuggestions] = useState<{name: string; imageUrl: string | null; matchField: string}[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string | null>(null);
-  const [activeSuggestionId, setActiveSuggestionId] = useState<string | null>(null);
-  // Qty picker for top-selling / catalog product cards
-  const [catalogQtyProduct, setCatalogQtyProduct] = useState<any | null>(null);
 
   // Pending Bills state
   const [allPendingBills, setAllPendingBills] = useState<any[]>([]);
@@ -2156,54 +2153,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                 </div>
               )}
 
-              {/* Top Selling — grid layout */}
-              {catalog.length > 0 && (
-                <div className="shrink-0 pt-4 pb-2 bg-gradient-to-b from-amber-50 via-orange-50/50 to-yellow-50/30 rounded-2xl mx-2 mb-1">
-                  <div className="flex items-center px-4 mb-3">
-                    <h2 className="text-sm font-bold text-slate-900">⚡ Top Selling</h2>
-                  </div>
-
-                  {/* Product grid */}
-                  <div className="grid grid-cols-4 max-w-sm mx-auto gap-2 px-3 pb-3">
-                    {catalog.slice(0, 8).map((p: any) => {
-                      // Match by productId only — unit may differ after qty picker changes it
-                      const cartIdx = cart.findIndex((c: any) => c.productId === p.id);
-                      const cartItem = cartIdx >= 0 ? cart[cartIdx] : null;
-                      const qty = cartItem ? cartItem.quantity : 0;
-                      const cartUnit = cartItem ? cartItem.unit : p.baseUnit;
-                      const isActive = activeSuggestionId === p.id;
-                      const step = Number(p.baseQuantity) > 1 && ['g','ml','kg','l'].includes((cartUnit||'').toLowerCase()) ? Number(p.baseQuantity) : 1;
-                      // Find if any cart item is a suggestion of this product
-                      const sugs = getSuggestions({ productId: p.id, name: p.name, localName: p.localName, category: p.category });
-                      const sugIds = new Set([...sugs.brandVariants, ...sugs.sizeVariants].map((s: any) => s.id));
-                      const sugCartProduct = cart
-                        .map((c: any) => catalog.find((cp: any) => cp.id === c.productId))
-                        .find((cp: any) => cp && sugIds.has(cp.id));
-                      return (
-                        <div
-                          key={p.id}
-                          className={`transition-all duration-200 min-w-0 ${isActive ? 'scale-[0.98]' : ''}`}
-                        >
-                          <ProductCard p={p} qty={qty} mini onEdit={() => setProductEditor({ product: p })}
-                            onAdd={() => addToCart(p)}
-                            onInc={() => updateCartItem(cartIdx, 'quantity', qty + step)}
-                            onDec={() => { cartIdx >= 0 && (qty <= step ? removeFromCart(cartIdx) : updateCartItem(cartIdx, 'quantity', qty - step)); }}
-                            onSuggest={() => setActiveSuggestionId(isActive ? null : p.id)}
-                            suggestedInCart={sugCartProduct || null}
-                            onQtyPicker={() => setCatalogQtyProduct(p)}
-                          />
-                          {/* Active indicator dot */}
-                          {isActive && (
-                            <div className="flex justify-center mt-1">
-                              <div className="w-1.5 h-1.5 rounded-full bg-indigo-500" />
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                </div>
-              )}
             </div>
 
             {/* Slide 1 - Bills */}
@@ -2228,7 +2177,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
             {/* Slide 2 - Manual Search */}
             <div ref={slide0Ref} className="w-full shrink-0 overflow-y-auto flex flex-col"
               onTouchStart={() => { if (search.length > 0) searchInputRef.current?.blur(); }}
-              onScroll={() => { if (search.length > 0) searchInputRef.current?.blur(); setActiveSuggestionId(null); }}
+              onScroll={() => { if (search.length > 0) searchInputRef.current?.blur(); }}
             >
 
               <div className="flex flex-wrap items-center justify-between gap-3 px-4 py-3 border-b border-slate-100 bg-white">
@@ -2516,151 +2465,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         />
       )}
 
-      {/* Quantity Selector Sheet — opens when user taps qty number on a top-selling product card */}
-      {catalogQtyProduct && (() => {
-        const cartIdx = cart.findIndex((c: any) => c.productId === catalogQtyProduct.id);
-        const cartItem = cartIdx >= 0 ? cart[cartIdx] : null;
-        const currentQty = cartItem ? cartItem.quantity : 1;
-        const currentUnit = cartItem ? cartItem.unit : catalogQtyProduct.baseUnit;
-        return (
-          <QuantitySelectorSheet
-            item={{ ...catalogQtyProduct, productId: catalogQtyProduct.id, unit: currentUnit, quantity: currentQty }}
-            onSelect={(newQty: number, newUnit: string) => {
-              if (cartIdx >= 0) {
-                const newCart = [...cart];
-                newCart[cartIdx] = { ...newCart[cartIdx], quantity: newQty, unit: newUnit };
-                setCart(newCart);
-              } else {
-                addToCart({ ...catalogQtyProduct, quantity: newQty, unit: newUnit });
-              }
-              setCatalogQtyProduct(null);
-            }}
-            onClose={() => setCatalogQtyProduct(null)}
-          />
-        );
-      })()}
-
-      {/* ── Suggestions Bottom Drawer ── */}
-      {(() => {
-        const activeProduct = activeSuggestionId ? catalog.find((p: any) => p.id === activeSuggestionId) : null;
-        const suggestions = activeProduct
-          ? getSuggestions({ productId: activeProduct.id, name: activeProduct.name, localName: activeProduct.localName })
-          : { brandVariants: [], sizeVariants: [] };
-        const hasSugs = suggestions.brandVariants.length > 0 || suggestions.sizeVariants.length > 0;
-        const isOpen = !!activeSuggestionId && !!activeProduct && hasSugs;
-
-        // Compact suggestion card — button lives inside the image, no button row below
-        const SugCard = ({ sug, accentColor }: { sug: any; accentColor: 'amber' | 'indigo' }) => {
-          const sugCartItem = cart.find((c: any) => c.productId === sug.id && c.unit === sug.baseUnit);
-          const sugQty = sugCartItem ? sugCartItem.quantity : 0;
-          const sugCartIdx = cart.findIndex((c: any) => c.productId === sug.id && c.unit === sug.baseUnit);
-          const sugStep = Number(sug.baseQuantity) > 1 && ['g','ml','kg','l'].includes((sug.baseUnit||'').toLowerCase()) ? Number(sug.baseQuantity) : 1;
-          const isAmber = accentColor === 'amber';
-          return (
-            <div className="flex-shrink-0 w-20 bg-white rounded-xl border border-slate-200 overflow-hidden shadow-sm active:scale-95 transition-all cursor-pointer">
-              {/* Image — tappable to add/increment */}
-              <div
-                className="relative w-full bg-slate-50 overflow-hidden"
-                style={{ paddingBottom: '90%' }}
-                onClick={() => sugQty > 0 ? updateCartItem(sugCartIdx, 'quantity', sugQty + sugStep) : addToCart(sug)}
-              >
-                <div className="absolute inset-0">
-                  {sug.imageUrl
-                    ? <img src={sug.imageUrl} alt={sug.name} className="w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
-                    : <div className="w-full h-full flex items-center justify-center"><Package className={isAmber ? 'text-amber-200' : 'text-indigo-200'} size={18} /></div>
-                  }
-                  {/* subtle tint when in cart */}
-                  {sugQty > 0 && <div className={`absolute inset-0 pointer-events-none ${isAmber ? 'bg-amber-500/10' : 'bg-indigo-600/10'}`} />}
-                </div>
-                {/* Bottom-right corner: Add pill or bigger stepper when in cart */}
-                <div className="absolute bottom-1 right-1" onClick={e => e.stopPropagation()}>
-                  {sugQty > 0 ? (
-                    <div className={`flex items-center rounded-full shadow-md overflow-hidden scale-110 origin-bottom-right ${isAmber ? 'bg-amber-500' : 'bg-indigo-600'}`}>
-                      <button onClick={() => { sugCartIdx >= 0 && (sugQty <= sugStep ? removeFromCart(sugCartIdx) : updateCartItem(sugCartIdx, 'quantity', sugQty - sugStep)); }} className="w-6 h-6 flex items-center justify-center text-white font-bold text-sm">−</button>
-                      <span className="text-white font-black text-[11px] px-0.5">{sugQty}</span>
-                      <button onClick={() => updateCartItem(sugCartIdx, 'quantity', sugQty + sugStep)} className="w-6 h-6 flex items-center justify-center text-white font-bold text-sm">+</button>
-                    </div>
-                  ) : (
-                    <button
-                      onClick={() => addToCart(sug)}
-                      className={`flex items-center gap-0.5 rounded-full px-1.5 py-0.5 text-[10px] font-black shadow-md ${isAmber ? 'bg-amber-500 text-white' : 'bg-indigo-600 text-white'}`}
-                    >
-                      <Plus size={8} strokeWidth={3} />Add
-                    </button>
-                  )}
-                </div>
-              </div>
-              {/* Minimal info — name + price only */}
-              <div className="px-1.5 py-1">
-                <p className="text-[9px] font-bold text-slate-800 line-clamp-2 leading-tight">{pName(sug.name, sug.localName)}</p>
-                <p className={`text-[10px] font-black mt-0.5 ${isAmber ? 'text-amber-600' : 'text-indigo-600'}`}>₹{(sug.price || 0).toFixed(0)}</p>
-              </div>
-            </div>
-          );
-        };
-
-        return (
-          <>
-            {/* Backdrop */}
-            <div
-              className={`fixed inset-0 z-40 bg-black/25 transition-opacity duration-300 ${isOpen ? 'opacity-100 pointer-events-auto' : 'opacity-0 pointer-events-none'}`}
-              onClick={() => setActiveSuggestionId(null)}
-            />
-            {/* Drawer — anchored to bottom, only as tall as content */}
-            <div
-              className={`fixed bottom-0 left-0 right-0 z-50 bg-white rounded-t-2xl shadow-2xl transition-transform duration-300 ease-out ${isOpen ? 'translate-y-0' : 'translate-y-full'}`}
-              onTouchStart={e => e.stopPropagation()}
-              onTouchMove={e => e.stopPropagation()}
-            >
-              {/* Drag handle */}
-              <div className="flex justify-center pt-2.5 pb-1">
-                <div className="w-8 h-1 rounded-full bg-slate-300" />
-              </div>
-
-              {activeProduct && (
-                <>
-                  {/* Compact header */}
-                  <div className="flex items-center gap-2.5 px-3 pt-1 pb-2 border-b border-slate-100">
-                    <div className="w-9 h-9 rounded-lg overflow-hidden bg-slate-100 shrink-0 border border-slate-200">
-                      {activeProduct.imageUrl
-                        ? <img src={activeProduct.imageUrl} alt={activeProduct.name} className="w-full h-full object-cover" />
-                        : <Package size={16} className="text-slate-300" />
-                      }
-                    </div>
-                    <div className="flex-1 min-w-0">
-                      <p className="text-[10px] text-slate-400">Similar to</p>
-                      <p className="text-xs font-bold text-slate-900 truncate">{activeProduct.name}</p>
-                    </div>
-                    <button onClick={() => setActiveSuggestionId(null)} className="w-7 h-7 flex items-center justify-center rounded-full bg-slate-100 text-slate-400 shrink-0">
-                      <X size={13} />
-                    </button>
-                  </div>
-
-                  {/* Sections */}
-                  <div className="pb-4">
-                    {suggestions.sizeVariants.length > 0 && (
-                      <div className="px-3 pt-2.5 pb-1">
-                        <p className="text-[9px] font-bold uppercase tracking-widest text-amber-500 mb-2">Pack Sizes</p>
-                        <div className="flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
-                          {suggestions.sizeVariants.map((sug: any) => <SugCard key={sug.id} sug={sug} accentColor="amber" />)}
-                        </div>
-                      </div>
-                    )}
-                    {suggestions.brandVariants.length > 0 && (
-                      <div className="px-3 pt-2 pb-1">
-                        <p className="text-[9px] font-bold uppercase tracking-widest text-indigo-400 mb-2">Other Brands</p>
-                        <div className="flex gap-2 overflow-x-auto pb-1" style={{ scrollbarWidth: 'none' }}>
-                          {suggestions.brandVariants.map((sug: any) => <SugCard key={sug.id} sug={sug} accentColor="indigo" />)}
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                </>
-              )}
-            </div>
-          </>
-        );
-      })()}
     </div>
     {/* ── Developer Debug Panel (NEXT_PUBLIC_DEBUG=true only) ─────────── */}
     {_isDebug && (
@@ -3028,14 +2832,11 @@ function CartBottomSheet({ cart, catalog, totalAmount, customerInfo, showAddress
   );
 }
 
-function ProductCard({ p, qty, mini = false, onAdd, onInc, onDec, onSuggest, suggestedInCart, onQtyPicker, onEdit, selectionMode = false, selected = false, onSelect }: {
-  p: any; qty: number; mini?: boolean;
+function ProductCard({ p, qty, onAdd, onInc, onDec, onEdit, selectionMode = false, selected = false, onSelect }: {
+  p: any; qty: number;
   selectionMode?: boolean; selected?: boolean; onSelect?: () => void;
   onEdit: () => void;
   onAdd: () => void; onInc: () => void; onDec: () => void;
-  onSuggest?: () => void;
-  suggestedInCart?: any | null;
-  onQtyPicker?: () => void;
 }) {
   const [pressed, setPressed] = useState(false);
   const { pName } = useHindi();
@@ -3051,9 +2852,7 @@ function ProductCard({ p, qty, mini = false, onAdd, onInc, onDec, onSuggest, sug
   return (
     <div
       onClick={selectionMode ? onSelect : inCart ? onInc : handlePress}
-      className={`relative bg-white border rounded-2xl overflow-hidden shadow-sm transition-all select-none ${
-        mini ? 'w-full min-w-0' : ''
-      } ${(selectionMode ? selected : inCart) ? 'border-indigo-400 shadow-indigo-100' : 'border-slate-200'}`}
+      className={`relative bg-white border rounded-2xl overflow-hidden shadow-sm transition-all select-none ${(selectionMode ? selected : inCart) ? 'border-indigo-400 shadow-indigo-100' : 'border-slate-200'}`}
     >
       {/* Image area — tappable: adds when not in cart, increments when in cart */}
       <div
@@ -3061,12 +2860,12 @@ function ProductCard({ p, qty, mini = false, onAdd, onInc, onDec, onSuggest, sug
         style={{ paddingBottom: '100%' }}
       >
         <button aria-label={`${selectionMode ? selected ? 'Deselect' : 'Select' : 'Add to bill:'} ${pName(p.name, p.localName)}`} aria-pressed={selectionMode ? selected : undefined} onClick={e => { e.stopPropagation(); selectionMode ? onSelect?.() : inCart ? onInc() : handlePress(); }} className="absolute inset-0 z-[1] focus-visible:outline-2 focus-visible:outline-indigo-500">
-          <span hidden={mini && inCart} className={`absolute bottom-1.5 right-1.5 rounded-full border-2 border-indigo-600 bg-white text-indigo-600 shadow-md font-black ${mini ? 'px-2 py-0.5 text-[11px]' : 'px-2.5 py-1 text-xs'}`}>{selectionMode ? selected ? '✓ Selected' : 'Select' : '+ Add'}</span>
+          <span className="absolute bottom-1.5 right-1.5 rounded-full border-2 border-indigo-600 bg-white text-indigo-600 shadow-md font-black px-2.5 py-1 text-xs">{selectionMode ? selected ? '✓ Selected' : 'Select' : '+ Add'}</span>
         </button>
         {/* Product image */}
         {p.imageUrl
           ? <img src={p.imageUrl} alt={p.name} className="absolute inset-0 w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
-          : <div className="absolute inset-0 flex items-center justify-center"><Package className="text-slate-300" size={mini ? 22 : 28} /></div>
+          : <div className="absolute inset-0 flex items-center justify-center"><Package className="text-slate-300" size={28} /></div>
         }
 
         {/* Overlay: subtle indigo tint when in cart */}
@@ -3079,35 +2878,18 @@ function ProductCard({ p, qty, mini = false, onAdd, onInc, onDec, onSuggest, sug
           <div className="absolute inset-0 bg-indigo-400/20 animate-ping rounded-2xl pointer-events-none" />
         )}
 
-        {/* Suggested-product badge — top-right, shows which suggestion was added */}
-        {suggestedInCart && (
-          <div className="absolute top-1.5 right-1.5 w-9 h-9 rounded-full border-2 border-indigo-400 shadow-lg z-10 pointer-events-none" style={{overflow:'hidden'}}>
-            <div className="relative w-full h-full">
-              {suggestedInCart.imageUrl
-                ? <img src={suggestedInCart.imageUrl} alt={suggestedInCart.name} className="absolute inset-0 w-full h-full object-cover" onError={(e) => { e.currentTarget.style.display = 'none'; }} />
-                : <div className="absolute inset-0 bg-indigo-100 flex items-center justify-center"><Package size={14} className="text-indigo-400" /></div>
-              }
-              {/* Indigo tint overlay — stacked above image */}
-              <div className="absolute inset-0" style={{background:'rgba(79,70,229,0.12)'}} />
-            </div>
-          </div>
-        )}
-
         {/* ── BigBasket-style corner control ── */}
         {inCart && !selectionMode && (
           /* Qty stepper pill — bottom-right corner, bigger when in cart */
           <div
-            className={`absolute z-[2] flex items-center bg-indigo-600 rounded-full shadow-lg overflow-hidden ${mini ? 'bottom-1 inset-x-0.5 justify-between' : 'bottom-10 right-1.5 scale-110 origin-bottom-right'}`}
+            className="absolute z-[2] flex items-center bg-indigo-600 rounded-full shadow-lg overflow-hidden bottom-10 right-1.5 scale-110 origin-bottom-right"
             onClick={e => e.stopPropagation()}
           >
             <button
               onClick={e => { e.stopPropagation(); onDec(); }}
               className="w-7 h-7 flex items-center justify-center text-white font-bold text-lg active:bg-indigo-700 transition"
             >−</button>
-            <span
-              onClick={e => { e.stopPropagation(); onQtyPicker?.(); }}
-              className={`text-white font-black px-1 ${mini ? 'text-xs' : 'text-sm'} ${onQtyPicker ? 'underline decoration-dotted underline-offset-2 cursor-pointer active:opacity-70' : ''}`}
-            >{qty}</span>
+            <span className="text-white font-black px-1 text-sm">{qty}</span>
             <button
               onClick={e => { e.stopPropagation(); onInc(); }}
               className="w-7 h-7 flex items-center justify-center text-white font-bold text-lg active:bg-indigo-700 transition"
@@ -3117,23 +2899,12 @@ function ProductCard({ p, qty, mini = false, onAdd, onInc, onDec, onSuggest, sug
         <button onClick={e => { e.stopPropagation(); onEdit(); }} aria-label={`Edit ${pName(p.name, p.localName)}`} title="Edit product" className="absolute top-1.5 left-1.5 z-[2] h-8 w-8 bg-white/90 border border-indigo-100 text-indigo-600 rounded-full shadow-sm hover:bg-indigo-50 active:scale-90 transition-all flex items-center justify-center"><Pencil size={14} /></button>
       </div>
 
-      {/* Info — name, unit, price + optional suggest arrow */}
+      {/* Info — name, unit, price */}
       <div className="p-2">
-        <p className={`font-semibold text-slate-900 line-clamp-2 leading-tight mb-0.5 ${mini ? 'text-[11px]' : 'text-xs'}`}>{pName(p.name, p.localName)}</p>
+        <p className="font-semibold text-slate-900 line-clamp-2 leading-tight mb-0.5 text-xs">{pName(p.name, p.localName)}</p>
         <p className="text-[10px] text-slate-400 mb-0.5">{formatProductPackSize(p)}</p>
         <div className="flex items-center justify-between">
-          <p className={`font-bold text-slate-900 ${mini ? 'text-xs' : 'text-sm'}`}>₹{(p.price || 0).toFixed(0)}</p>
-          {onSuggest && (
-            <button
-              onClick={e => { e.stopPropagation(); onSuggest(); }}
-              className="w-5 h-5 flex items-center justify-center rounded-full bg-slate-100 hover:bg-indigo-100 text-slate-400 hover:text-indigo-500 transition-all active:scale-90"
-              title="See similar products"
-            >
-              <svg width="10" height="10" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="3" strokeLinecap="round" strokeLinejoin="round">
-                <polyline points="6 9 12 15 18 9" />
-              </svg>
-            </button>
-          )}
+          <p className="font-bold text-slate-900 text-sm">₹{(p.price || 0).toFixed(0)}</p>
         </div>
       </div>
     </div>
