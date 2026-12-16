@@ -10,16 +10,16 @@ import { canCorrectProductByVoice } from '@/lib/voice-review';
 import { startAutomaticReview } from '@/lib/automatic-review';
 import { useIntelligence } from '@/lib/intelligence/use-intelligence';
 import { IntelligenceControls, IntelligencePreview, type IntelligenceTrace } from '@/lib/intelligence/controls';
-import { partitionTranscript, applyEmptyCustomer, type CustomerFields } from '@/lib/intelligence/coordinator';
+import { partitionTranscript, applyEmptyCustomer, phoneFromFinalSegments, type CustomerFields } from '@/lib/intelligence/coordinator';
 import { attachContextualSuggestions } from '@/lib/intelligence/v2/catalogue-reconciliation';
-import { createCatalogueLookup } from '@/lib/intelligence/v2/product-knowledge';
+import { createCatalogueLookup, hasCompleteProductIdentity } from '@/lib/intelligence/v2/product-knowledge';
 import { dismissUnconfirmedCards, gatherCandidateTargets } from '@/lib/intelligence/v2/candidate-disposition';
 import { correctionHeaders, signInForCorrection } from '@/lib/correction-headers';
 import { startCorrectionRecording } from '@/lib/correction-recording';
 
 import { useState, useEffect, useRef, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
-import { Search, Camera, FileText, Upload, Plus, Minus, Trash, CheckCircle, ShoppingCart, X, Package, Pencil } from 'lucide-react';
+import { Search, Camera, ChevronDown, Plus, CheckCircle, ShoppingCart, X, Package, Pencil, Mic } from 'lucide-react';
 import { useHindi, CATEGORY_HINDI, CATEGORY_IMAGES } from '@/lib/hindi-context';
 import { catalogCache, voicePrefsCache } from '@/lib/session-cache';
 import type { Shop } from '@/types';
@@ -502,7 +502,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       capturing = false;
       if (request.signal.aborted) return;
       if (!audio) {
-        setVoiceMessage('No recording captured. Hold the card and repeat the product name.');
+        setVoiceMessage('No recording captured. Hold the product’s mic and repeat its name.');
         return;
       }
       // The recording has closed its microphone. Let the next native hold
@@ -521,22 +521,22 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       const result = await response.json();
       if (request.signal.aborted) return;
       if (!response.ok) {
-        setVoiceMessage(result.error || 'Could not transcribe the recording. Hold the card to retry.');
+        setVoiceMessage(result.error || 'Could not transcribe the recording. Hold the product’s mic to retry.');
         return;
       }
 
       if (typeof result.transcript !== 'string' || !result.transcript.trim()) {
-        setVoiceMessage('Audio was recorded, but the correction service returned no words. Hold the card and repeat the product name.');
+        setVoiceMessage('No words returned. Hold the product’s mic and repeat its name.');
         return;
       }
       const corrected = processVoiceTextToItems(result.transcript).items;
       if (corrected.length !== 1) {
-        setVoiceMessage(corrected.length ? 'Say only one product to correct this card.' : 'The recording did not contain a usable product name. Hold the card and repeat just the product.');
+        setVoiceMessage(corrected.length ? 'Say only one product to correct this card.' : 'No product name heard. Hold the product’s mic and repeat its name.');
         return;
       }
       let replacement = corrected[0];
       if (canCorrectProductByVoice(replacement)) {
-        setVoiceMessage('Still no reliable match. Hold the card to try again, or choose a suggestion.');
+        setVoiceMessage('Still no reliable match. Hold the product’s mic to retry, or choose a suggestion.');
         return;
       }
       if (!replacement.hasExplicitQty) {
@@ -556,8 +556,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     } catch (error) {
       if (!request.signal.aborted) {
         setVoiceMessage(error instanceof Error && (capturing || error.message.startsWith('Sign in')) ? error.message
-          : error instanceof Error && error.name === 'TimeoutError' ? 'Voice correction timed out. Hold the card to retry.'
-          : 'Could not transcribe the recording. Hold the card to retry.');
+          : error instanceof Error && error.name === 'TimeoutError' ? 'Voice correction timed out. Hold the product’s mic to retry.'
+          : 'Could not transcribe the recording. Hold the product’s mic to retry.');
       }
     } finally {
       pendingRequests.current.delete(request);
@@ -595,13 +595,22 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     const useConversationalRouting = intelligence.flags.contextual && intelligence.flags.productCoordination;
     const pendingPhone = useConversationalRouting ? pendingPhoneRef.current : null;
     const previousPhone=pendingPhone&&pendingPhone.expires>Date.now()&&pendingPhone.revision===customerRevisionRef.current ? pendingPhone.digits : undefined;
-    const conversation=useConversationalRouting ? {isProduct:(phrase:string)=>voiceCatalogue.exact(phrase).length>0,previousPhone} : undefined;
+    const draft = customerInfoRef.current;
+    const conversation = useConversationalRouting ? {
+      isProduct: (phrase: string) => voiceCatalogue.exact(phrase).length > 0,
+      hasProductIdentity: (phrase: string) => hasCompleteProductIdentity(voiceMatcherRef.current?.match({name:phrase})),
+      previousPhone,
+      expectCustomerPhone: !draft.phone.trim() && Boolean(draft.name.trim() || draft.address.trim()),
+      customerName: draft.name,
+    } : undefined;
     const utteranceId = intelligenceEnabled ? crypto.randomUUID() : '';
     const customerRevision = assistance ? customerRevisionRef.current : -1;
     if (intelligenceEnabled) setIntelligenceKey('');
     let primaryTrace: IntelligenceTrace['primary'] = [];
     let primaryMs = 0;
     let unconfirmedCards = new Set<any>();
+    const nativeFinalSegments: string[] = [];
+    let breathFinalSegments: string[] = [];
     const productText = (text: string) => {
       if (!assistance) return text;
       const residual = intelligence.flags.customerExtraction === false ? text : partitionTranscript(text, conversation).productText;
@@ -648,14 +657,20 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       if (!intelligenceEnabled || request.signal.aborted || automaticRef.current !== request || !text.trim()) return;
       const start = performance.now();
       const parsed = partitionTranscript(text, conversation);
+      const phone = provider === 'browser' && conversation
+        ? phoneFromFinalSegments(parsed, nativeFinalSegments, conversation) : parsed.customer.phone;
+      const customer = phone ? {...parsed.customer, phone} : parsed.customer;
       const draftIsCurrent=customerRevisionRef.current===customerRevision;
       const result = assistance && intelligence.flags.customerExtraction !== false && intelligence.isAssistanceEnabled() && draftIsCurrent
-        ? applyIntelligenceCustomer(parsed.customer) : {applied:[],conflicts:Object.keys(parsed.customer)};
-      if(useConversationalRouting)pendingPhoneRef.current=assistance&&parsed.phoneFragment&&
+        ? applyIntelligenceCustomer(customer) : {applied:[],conflicts:Object.keys(customer)};
+      if(useConversationalRouting)pendingPhoneRef.current=assistance&&!phone&&!parsed.customerUnclear&&parsed.phoneFragment&&
         draftIsCurrent&&intelligence.flags.customerExtraction!==false
         ? {digits:parsed.phoneFragment,expires:Date.now()+20_000,revision:customerRevisionRef.current} : null;
-      if (assistance && intelligence.flags.customerExtraction !== false && parsed.phoneUnclear && !parsed.customer.phone) {
-        setVoiceMessage('I heard part of the mobile number. Say all 10 digits again or enter it in the draft.');
+      if (assistance && intelligence.flags.customerExtraction !== false && draftIsCurrent) {
+        if (parsed.customerUnclear) setVoiceMessage('Some customer details conflict. Check the name, mobile number and address in the draft.');
+        else if (parsed.phoneUnclear && !phone && !customerInfoRef.current.phone.trim()) {
+          setVoiceMessage('Mobile number incomplete or unclear. Say all 10 digits again or enter them in the draft.');
+        }
       }
       setIntelligenceKey(id);
       const targets=useConversationalRouting ? gatherCandidateTargets(text,[...unconfirmedCards]) : undefined;
@@ -663,7 +678,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         if(request.signal.aborted || automaticRef.current !== request || !intelligence.isAssistanceEnabled()) return;
         const resolved=analysis.contextual?.customer;
         // Worker values are admitted only after deterministic validation in the worker.
-        if(resolved&&intelligence.flags.customerExtraction!==false&&customerRevisionRef.current===customerRevision)applyIntelligenceCustomer(resolved);
+        if(resolved&&!parsed.customerUnclear&&intelligence.flags.customerExtraction!==false&&customerRevisionRef.current===customerRevision)applyIntelligenceCustomer(resolved);
         if(intelligence.flags.productCoordination&&analysis.contextual&&unconfirmedCards.size){
           const proposals=analysis.contextual.products;
           const decisions=analysis.contextual.candidateDecisions??[];
@@ -744,9 +759,11 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         // ── [/PROVE] ─────────────────────────────────────────────────────────
 
         let merged = "";
+        breathFinalSegments = [];
         for (let i = 0; i < event.results.length; ++i) {
             const text = event.results[i][0].transcript.trim();
             if (!text) continue;
+            if (assistance && conversation && voiceEngine.engine === 'browser' && event.results[i].isFinal) breathFinalSegments.push(text);
             if (_isDebug) _mergeCallSiteRef.current = `onresult-inner[${i}]`;
             merged = mergeOverlappingStrings(merged, text);
         }
@@ -964,6 +981,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
 
     recognition.onend = () => {
         if (recognitionRef.current !== recognition) return;
+        nativeFinalSegments.push(...breathFinalSegments);
+        breathFinalSegments = [];
         // ── [PROVE] capture state before commit ───────────────────────────────
         const _endGlobalBefore = _isDebug ? globalTranscriptRef.current : '';
         const _endBreath       = _isDebug ? currentBreathRef.current   : '';
@@ -1084,7 +1103,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const holdToSpeak = (correctionIdx: number | null = null) => ({
     onPointerDown: (event: React.PointerEvent<HTMLElement>) => {
       if (!event.isPrimary || event.button !== 0 || recognitionRef.current || correctionRef.current) return;
-      if (correctionIdx !== null && (event.target as HTMLElement).closest('button, input, select, textarea, a')) return;
       event.preventDefault();
       event.currentTarget.setPointerCapture(event.pointerId);
       heldInputRef.current = event.pointerId;
@@ -1251,14 +1269,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const [showCartSheet, setShowCartSheet] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const reviewEndRef = useRef<HTMLDivElement>(null);
   const sliderRef = useRef<HTMLDivElement>(null);
-
-  useEffect(() => {
-    if (reviewEndRef.current) {
-        reviewEndRef.current.scrollIntoView({ behavior: 'smooth' });
-    }
-  }, [reviewItems.length]);
 
   // ── Android hardware back button support ──────────────────────────────────
   // Push a history entry whenever a sub-view opens so the browser back button
@@ -1306,13 +1317,16 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   // ─────────────────────────────────────────────────────────────────────────
 
   const modeIndex = mode === 'OCR' ? 0 : mode === 'PENDING' ? 1 : 2;
-  const isProgrammaticScroll = useRef(false);
-  const touchStartX = useRef(0);
+  const touchStartX = useRef<number | null>(null);
   const touchStartY = useRef(0);
   const isSwiping = useRef(false);
   const slide0Ref = useRef<HTMLDivElement>(null);
   const slide1Ref = useRef<HTMLDivElement>(null);
   const slide2Ref = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (slide2Ref.current) slide2Ref.current.scrollTop = 0;
+  }, [isReviewing]);
 
   useEffect(() => {
     if (sliderRef.current) {
@@ -1707,20 +1721,11 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       data-has-cart={cart.length > 0 ? 'true' : undefined}
     >
 
-      {/* Main Panel — fills full height, voice button floats over the bottom */}
+      <header className="flex h-16 shrink-0 items-center justify-center gap-2 border-b border-slate-200 px-16 md:justify-start md:px-5">
+        <h1 className="text-base font-semibold text-slate-950">{hindiMode ? 'बिलिंग' : 'Billing'}</h1>
+        {_isDebug && <DebugPanel dataRef={debugDataRef} updateTick={debugTick} />}
+      </header>
       <div className="flex-1 flex flex-col min-h-0">
-        <VoiceEngineControl voice={voiceEngine} busy={isListening} onConnect={connectVoice} onRestore={restoreCurrentRecognition}
-          experimentalControls={<IntelligenceControls engine={intelligence} busy={isListening} trace={intelligenceTrace} />} />
-        {intelligence.flags.enabled && !intelligence.flags.shadow && intelligence.flags.assistance && mode === 'OCR' &&
-          (customerInfo.name || customerInfo.phone || customerInfo.address) && <div className="mx-3 my-1 rounded-lg border border-indigo-200 bg-indigo-50 p-2 text-xs">
-          <p className="font-semibold text-indigo-900">Customer draft (not saved)</p>
-          <div className="grid grid-cols-2 gap-1 mt-1">
-            <input aria-label="Draft customer name" placeholder="Customer name" value={customerInfo.name} disabled={savingBill} onChange={e=>setCustomerInfo({...customerInfo,name:e.target.value})} className="min-w-0 rounded border border-indigo-200 bg-white p-1.5 text-slate-950 placeholder:text-slate-600 disabled:bg-slate-100 disabled:text-slate-700"/>
-            <input aria-label="Draft mobile number" placeholder="Mobile number" value={customerInfo.phone} disabled={savingBill} inputMode="numeric" maxLength={10} onChange={e=>setCustomerInfo({...customerInfo,phone:e.target.value.replace(/\D/g,'').slice(0,10)})} className="min-w-0 rounded border border-indigo-200 bg-white p-1.5 text-slate-950 placeholder:text-slate-600 disabled:bg-slate-100 disabled:text-slate-700"/>
-            <input aria-label="Draft customer address" placeholder="Address or locality" value={customerInfo.address} disabled={savingBill} maxLength={160} onChange={e=>setCustomerInfo({...customerInfo,address:e.target.value})} className="col-span-2 min-w-0 rounded border border-indigo-200 bg-white p-1.5 text-slate-950 placeholder:text-slate-600 disabled:bg-slate-100 disabled:text-slate-700"/>
-          </div><p className="text-slate-500 mt-1">Review details before generating a bill. Existing fields are never overwritten by speech.</p>
-        </div>}
-        {intelligence.flags.enabled && !isListening && mode === 'OCR' && <IntelligencePreview engine={intelligence} revision={intelligenceKey} />}
         <div className="bg-white overflow-hidden flex flex-col flex-1 min-h-0">
           {/* Swipeable slider - 3 panels side by side */}
           <div className="overflow-hidden flex-1" style={{minHeight: 0}}>
@@ -1733,11 +1738,13 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
               willChange: 'transform',
             }}
             onTouchStart={(e) => {
-              touchStartX.current = e.touches[0].clientX;
-              touchStartY.current = e.touches[0].clientY;
               isSwiping.current = false;
+              touchStartX.current = e.touches.length === 1 && !(e.target as HTMLElement).closest('[data-suggestion-rail], input, textarea')
+                ? e.touches[0].clientX : null;
+              touchStartY.current = e.touches[0].clientY;
             }}
             onTouchMove={(e) => {
+              if (touchStartX.current === null) return;
               const dx = e.touches[0].clientX - touchStartX.current;
               const dy = e.touches[0].clientY - touchStartY.current;
               if (!isSwiping.current && Math.abs(dx) > Math.abs(dy) && Math.abs(dx) > 8) {
@@ -1746,7 +1753,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
               if (isSwiping.current) e.preventDefault();
             }}
             onTouchEnd={(e) => {
-              if (!isSwiping.current) return;
+              if (touchStartX.current === null || !isSwiping.current) return;
               const dx = e.changedTouches[0].clientX - touchStartX.current;
               const threshold = 50;
               const modes: Array<'MANUAL' | 'PENDING' | 'OCR'> = ['OCR', 'PENDING', 'MANUAL'];
@@ -1759,13 +1766,35 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
               }
               isSwiping.current = false;
             }}
+            onTouchCancel={() => { touchStartX.current = null; isSwiping.current = false; }}
           >
             {/* Slide 0 - Speak your order / Review */}
-            <div ref={slide2Ref} className="w-full shrink-0 flex flex-col overflow-y-auto" style={{minHeight: 0}}
-            >
+            <div className="flex min-h-0 w-full shrink-0 flex-col" inert={mode !== 'OCR'}>
+              <div ref={slide2Ref} className="min-h-0 flex-1 overflow-y-auto overscroll-y-contain bg-slate-50" aria-label="Speech and scan">
+                <div className="mx-auto w-full max-w-3xl px-3 pt-3 sm:px-5">
+                  <VoiceEngineControl voice={voiceEngine} busy={isListening} onConnect={connectVoice} onRestore={restoreCurrentRecognition}
+                    experimentalControls={<IntelligenceControls engine={intelligence} busy={isListening} trace={intelligenceTrace} />} />
+                  {intelligence.flags.enabled && !intelligence.flags.shadow && intelligence.flags.assistance &&
+                    (customerInfo.name || customerInfo.phone || customerInfo.address) && (
+                    <details className="group mt-2 rounded-xl border border-slate-200 bg-white">
+                      <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 text-sm marker:content-none [&::-webkit-details-marker]:hidden">
+                        <span className="shrink-0 font-semibold text-slate-900">Customer draft</span>
+                        {customerInfo.name && <span className="min-w-0 truncate text-slate-600">{customerInfo.name}</span>}
+                        <ChevronDown size={16} aria-hidden="true" className="ml-auto shrink-0 text-slate-500 group-open:rotate-180" />
+                      </summary>
+                      <div className="grid grid-cols-2 gap-2 border-t border-slate-100 p-3">
+                        <input aria-label="Draft customer name" placeholder="Customer name" value={customerInfo.name} disabled={savingBill} onChange={e=>setCustomerInfo({...customerInfo,name:e.target.value})} className="min-h-11 min-w-0 rounded-lg border border-slate-200 px-2 text-base text-slate-950"/>
+                        <input aria-label="Draft mobile number" placeholder="Mobile number" value={customerInfo.phone} disabled={savingBill} inputMode="numeric" maxLength={10} onChange={e=>setCustomerInfo({...customerInfo,phone:e.target.value.replace(/\D/g,'').slice(0,10)})} className="min-h-11 min-w-0 rounded-lg border border-slate-200 px-2 text-base text-slate-950"/>
+                        <input aria-label="Draft customer address" placeholder="Address or locality" value={customerInfo.address} disabled={savingBill} maxLength={160} onChange={e=>setCustomerInfo({...customerInfo,address:e.target.value})} className="col-span-2 min-h-11 min-w-0 rounded-lg border border-slate-200 px-2 text-base text-slate-950"/>
+                        <p className="col-span-2 text-xs leading-5 text-slate-600">Review these details before saving. Speech fills empty fields.</p>
+                      </div>
+                    </details>
+                  )}
+                  {intelligence.flags.enabled && !isListening && <IntelligencePreview engine={intelligence} revision={intelligenceKey} />}
+                </div>
               {!isReviewing ? (
                 /* ── IDLE STATE: Upload / Voice prompt ── */
-                <div className="flex flex-col gap-4 p-5">
+                <div className="mx-auto flex w-full max-w-3xl flex-col gap-4 px-3 py-3 sm:px-5">
                   {/* Voice hint banner */}
                   {isListening ? (
                     <div className="relative overflow-hidden rounded-2xl border border-rose-200 bg-gradient-to-br from-rose-50 to-orange-50">
@@ -1786,7 +1815,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                       <span className="text-2xl">🎤</span>
                       <div>
                         <p className="text-sm font-semibold text-indigo-700">{hindiMode ? 'अपना ऑर्डर बोलें' : 'Speak your order'}</p>
-                        <p className="text-xs text-indigo-500 mt-0.5">{hindiMode ? 'बिल्ली की नाक दबाकर रखें और सामान बोलें' : "Hold the cat’s nose below and say your items"}</p>
+                        <p className="mt-0.5 text-xs text-indigo-700">{hindiMode ? 'माइक दबाकर रखें और सामान बोलें' : 'Hold the mic below and say your items'}</p>
                       </div>
                     </div>
                   )}
@@ -1833,19 +1862,23 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                 </div>
               ) : (
                 /* ── REVIEW STATE: Detected items list ── */
-                <div className="flex flex-col" style={{height: '100%'}}>
+                <section className="mx-auto w-full max-w-3xl px-3 pb-4 pt-3 sm:px-5" aria-labelledby="review-items-heading">
+                  <div className="mb-2 flex items-baseline justify-between gap-2">
+                    <h2 id="review-items-heading" className="text-base font-semibold text-slate-950">Review items</h2>
+                    <span className="text-xs text-slate-600">{reviewItems.length} item{reviewItems.length !== 1 ? 's' : ''}</span>
+                  </div>
 
                   {/* Live transcript strip */}
                   {isListening && correctingItemIdx === null && finalTranscript && (
-                    <div className="mx-4 mt-3 px-3 py-2 bg-rose-50 border border-rose-100 rounded-xl flex-shrink-0">
+                    <div className="mb-2 rounded-xl border border-rose-100 bg-rose-50 px-3 py-2">
                       <p className="text-xs text-rose-600 leading-relaxed line-clamp-2">{finalTranscript}</p>
                     </div>
                   )}
 
                   {/* ── DEBUG PERF PANEL — remove after testing ── */}
-                  {isListening && correctingItemIdx === null && perfStats && (
-                    <div className="mx-4 mt-2 px-3 py-2 bg-slate-900 border border-slate-700 rounded-xl flex-shrink-0 font-mono">
-                      <p className="text-[10px] font-bold text-yellow-400 mb-1">⏱ PERF · {perfStats.items} items</p>
+                  {_isDebug && isListening && correctingItemIdx === null && perfStats && (
+                    <details className="mb-2 rounded-xl border border-slate-700 bg-slate-900 px-3 py-2 font-mono">
+                      <summary className="cursor-pointer text-xs text-yellow-400">Performance · {perfStats.items} items</summary>
                       <div className="grid grid-cols-2 gap-x-4 gap-y-0.5 text-[10px] text-slate-300">
                         <span>parse</span>       <span className="text-white text-right">{perfStats.parse} ms</span>
                         <span>fuse+score</span>  <span className="text-white text-right">{perfStats.fuse} ms</span>
@@ -1855,13 +1888,17 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                         <span className="text-yellow-400 font-bold">TOTAL</span>
                         <span className="text-yellow-400 font-bold text-right">{perfStats.total} ms</span>
                       </div>
-                    </div>
+                    </details>
                   )}
 
                   {/* Items list */}
-                  <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2.5" style={{minHeight: 0}}>
-                    {reviewItems.map((item, idx) => (
-                      <div
+                  <div className="space-y-2.5">
+                    {reviewItems.map((item, idx) => {
+                      const displayedName = hindiMode && item.localName ? item.localName : item.name;
+                      const alternateName = hindiMode ? item.name : item.localName;
+                      const matchLabel = [alternateName, item.aiLabel].find(name => name && name !== displayedName) || 'Matched';
+                      return (
+                      <article
                         key={item.voiceId ?? idx}
                         onFocusCapture={() => {
                           const session = recognitionRef.current;
@@ -1870,34 +1907,24 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                           recognitionRef.current = null;
                           try { session.abort(); } catch {}
                         }}
-                        {...(canCorrectProductByVoice(item) ? holdToSpeak(idx) : {})}
-                        tabIndex={canCorrectProductByVoice(item) ? 0 : undefined}
-                        aria-label={canCorrectProductByVoice(item) ? `Hold to correct ${item.name}` : undefined}
-                        style={canCorrectProductByVoice(item) ? { touchAction: 'none', userSelect: 'none', WebkitTouchCallout: 'none' } : undefined}
-                        className={`relative rounded-2xl border overflow-hidden transition-all ${
+                        className={`rounded-2xl border bg-white transition-colors ${
                           isListening && correctingItemIdx === idx
                             ? 'border-rose-500 bg-rose-50 ring-2 ring-rose-300'
                             : item.isRepeated
                             ? 'border-amber-300 bg-amber-50/30'
                             : item.productId
-                            ? 'border-slate-200 bg-white'
-                            : 'border-rose-200 bg-rose-50/20'
+                            ? 'border-slate-200'
+                            : 'border-amber-300'
                         }`}
                       >
-                        {/* Top color bar */}
-                        <div className={`h-0.5 w-full ${item.isRepeated ? 'bg-amber-400' : item.productId ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-
                         <div className="p-3">
-                          {item.isRepeated && (
-                            <span className="absolute top-2.5 right-2.5 bg-amber-400 text-white text-[9px] font-black uppercase tracking-widest px-1.5 py-0.5 rounded-full">Dup</span>
-                          )}
 
                           {/* Row 1: image + name + delete */}
                           <div className="flex gap-2.5 items-center">
                             <div className={`w-10 h-10 rounded-lg overflow-hidden shrink-0 flex items-center justify-center border ${item.productId ? 'border-slate-100 bg-slate-50' : 'border-rose-100 bg-rose-50'}`}>
                               {item.imageUrl
-                                ? <img src={item.imageUrl} className="w-full h-full object-cover" />
-                                : <Package className={item.productId ? 'text-slate-300' : 'text-rose-300'} size={18} />
+                                ? <img src={item.imageUrl} alt="" className="w-full h-full object-cover" />
+                                : <Package className={item.productId ? 'text-slate-400' : 'text-rose-400'} size={18} aria-hidden="true" />
                               }
                             </div>
                             <div className="flex-1 min-w-0">
@@ -1905,21 +1932,24 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                                 {item.voiceStatus.startsWith('Sign in') && <button type="button" onClick={connectVoice}>Sign in</button>}
                               </small>}
                               <input
-                                value={hindiMode && item.localName ? item.localName : item.name}
+                                aria-label="Product name"
+                                value={displayedName}
                                 onChange={e => { const n = [...reviewItems]; n[idx] = { ...n[idx], name: e.target.value, voiceRevision: undefined, voiceStatus: undefined }; setReviewItems(n); }}
-                                className="font-semibold text-slate-900 w-full bg-transparent border-b border-transparent hover:border-slate-200 focus:border-indigo-400 focus:outline-none text-sm pb-0.5 transition-colors"
+                                className="w-full rounded px-0.5 py-0.5 text-base font-semibold leading-snug text-slate-950 hover:bg-slate-50 focus-visible:outline-2 focus-visible:outline-indigo-500"
                                 placeholder="Product Name"
                               />
-                              <div className="flex items-center gap-1 mt-0.5">
-                                <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${item.productId ? 'bg-emerald-400' : 'bg-rose-400'}`} />
-                                <span className={`text-[10px] font-medium truncate ${item.productId ? 'text-emerald-600' : 'text-rose-500'}`}>
-                                  {item.productId
-                                    ? (hindiMode ? (item.name || item.aiLabel || 'Matched') : (item.localName || item.aiLabel || 'Matched'))
-                                    : item.needsMatchReview ? 'Please choose the correct product' : 'Not found in catalog'}
+                              <div className="mt-0.5 flex flex-wrap items-center gap-x-2 gap-y-0.5">
+                                <span className={`inline-flex min-w-0 items-center gap-1.5 break-words text-xs font-medium ${item.productId ? 'text-emerald-700' : 'text-amber-800'}`}>
+                                  <span aria-hidden="true" className={`size-1.5 shrink-0 rounded-full ${item.productId ? 'bg-emerald-500' : 'bg-amber-500'}`} />
+                                  {item.productId ? matchLabel
+                                    : item.needsMatchReview ? 'Choose a product' : 'Not found in catalog'}
                                 </span>
+                                {item.isRepeated && <span className="text-xs font-semibold text-amber-800">Possible duplicate</span>}
                               </div>
                             </div>
                             <button
+                              type="button"
+                              aria-label={`Remove ${item.name}`}
                               onClick={() => {
                                 const newItems = reviewItems.filter((_, i) => i !== idx);
                                 baseReviewItemsRef.current = newItems;
@@ -1930,9 +1960,9 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                                 stopVoiceInput();
                                 setReviewItems(newItems);
                               }}
-                              className="w-7 h-7 rounded-full flex items-center justify-center text-slate-300 hover:text-rose-500 hover:bg-rose-50 transition-colors shrink-0"
+                              className="flex size-11 shrink-0 items-center justify-center rounded-lg text-slate-500 hover:bg-rose-50 hover:text-rose-700"
                             >
-                              <X size={14} />
+                              <X size={17} aria-hidden="true" />
                             </button>
                           </div>
 
@@ -1945,28 +1975,35 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                             </p>
                           )}
                           {item.needsMatchReview && (
-                            <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50 p-3">
-                              <p className="text-xs font-semibold text-amber-800">{item.matchReason}</p>
-                              <p className="mt-1 text-xs text-amber-800">Check the quantity and unit after choosing a product.</p>
-                              {canCorrectProductByVoice(item) && !item.suggestions?.brandVariants?.length && !item.suggestions?.sizeVariants?.length && (
-                                <p className="mt-1 text-xs text-amber-800">Hold this card and repeat the full product name. Release to update this item.</p>
-                              )}
+                            <div className="mt-2 rounded-lg bg-amber-50 px-2.5 py-2 text-xs leading-5 text-amber-900">
+                              <p>{item.matchReason}</p>
+                              <p>Check quantity and unit after choosing.</p>
                             </div>
                           )}
                           {canCorrectProductByVoice(item) && (
-                            <p className="mt-2 text-xs font-semibold text-rose-600" aria-live="polite">
-                              {correctingItemIdx === idx
-                                ? isListening ? 'Listening… release to correct this product' : 'Transcribing product…'
-                                : 'Hold card to correct by voice'}
-                            </p>
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              <button
+                                type="button"
+                                {...holdToSpeak(idx)}
+                                aria-label={`Hold to correct ${item.name} by voice`}
+                                aria-pressed={isListening && correctingItemIdx === idx}
+                                className={`${dockStyles.correctionButton} inline-flex min-h-11 items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 text-sm font-semibold text-indigo-800 hover:bg-indigo-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600`}
+                              >
+                                <Mic size={16} aria-hidden="true" />
+                                {hindiMode ? 'सुधारने के लिए दबाएँ' : 'Hold to correct'}
+                              </button>
+                              {correctingItemIdx === idx && <span role="status" className="text-xs font-medium text-rose-700">
+                                {isListening ? 'Listening… release to correct' : 'Transcribing product…'}
+                              </span>}
+                            </div>
                           )}
 
                           {/* Row 2: rate | total | suggest-arrow | qty-pill */}
-                          <div className="flex gap-2 mt-2.5 items-center">
+                          <div className="mt-2.5 flex flex-wrap items-center gap-1.5 sm:gap-2">
                             {/* 1st: Rate box — fixed width so it doesn't crowd others */}
-                            <div className="flex items-center gap-1 bg-slate-50 border border-slate-200 rounded-lg px-2.5 h-9 w-24 shrink-0">
+                            <div className="flex h-11 w-[4.5rem] items-center gap-1 rounded-lg border border-slate-200 bg-slate-50 px-2 sm:w-24">
                               <span className="text-slate-400 text-xs font-medium">₹</span>
-                              <input type="number" className="w-full bg-transparent focus:outline-none text-xs font-bold text-slate-800 min-w-0" value={item.price || item.sellingPrice || 0} onChange={e => { const n = [...reviewItems]; n[idx] = { ...n[idx], price: parseFloat(e.target.value) || 0, voiceRevision: undefined, voiceStatus: undefined }; setReviewItems(n); }} />
+                              <input type="number" aria-label="Unit price" className="min-w-0 w-full bg-transparent text-base font-semibold text-slate-800 focus-visible:outline-2 focus-visible:outline-indigo-500" value={item.price || item.sellingPrice || 0} onChange={e => { const n = [...reviewItems]; n[idx] = { ...n[idx], price: parseFloat(e.target.value) || 0, voiceRevision: undefined, voiceStatus: undefined }; setReviewItems(n); }} />
                             </div>
                             {/* 2nd: Total */}
                             <span className="text-xs font-bold text-indigo-600 shrink-0">
@@ -1984,7 +2021,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                                     }
                                     setOpenSuggestionIdx(isOpen ? null : idx);
                                   }}
-                                  className={`flex items-center justify-center h-9 w-9 rounded-xl shrink-0 border-2 transition-all active:scale-95 ${
+                                  className={`flex size-11 shrink-0 items-center justify-center rounded-xl border transition-colors ${
                                     isOpen
                                       ? 'bg-violet-100 border-violet-400 text-violet-600'
                                       : 'bg-slate-50 border-slate-200 text-slate-400 hover:border-violet-300 hover:text-violet-500'
@@ -2000,7 +2037,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                             {/* 4th: Tappable quantity pill — opens the quantity selector sheet */}
                             <button
                               onClick={() => setQtyPickerIdx(idx)}
-                              className="flex items-center gap-1.5 bg-indigo-50 border-2 border-indigo-300 rounded-xl h-9 px-3 ml-auto shrink-0 active:bg-indigo-100 active:scale-95 transition-all"
+                              className="ml-auto flex min-h-11 shrink-0 items-center gap-1 rounded-xl border border-indigo-200 bg-indigo-50 px-2.5 hover:bg-indigo-100"
+                              aria-label={`Change quantity for ${item.name}, ${item.quantity} ${item.unit || item.baseUnit || ''}`}
                               title="Tap to change quantity"
                             >
                               <span className="text-sm font-black text-indigo-700">{item.quantity}</span>
@@ -2070,7 +2108,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                                     {selectedBrand ? `${pName(selectedBrand.name, selectedBrand.localName)} — Pack Sizes` : 'Pack Sizes'}
                                     <span className="normal-case font-normal text-slate-300 ml-1">hold to set default</span>
                                   </p>
-                                  <div className="flex gap-2 overflow-x-auto pb-1" style={{scrollbarWidth:'none'}}
+                                  <div data-suggestion-rail className="flex gap-2 overflow-x-auto pb-1" style={{scrollbarWidth:'none'}}
                                     onTouchStart={e => e.stopPropagation()}
                                     onTouchMove={e => e.stopPropagation()}
                                     onTouchEnd={e => e.stopPropagation()}
@@ -2115,7 +2153,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                               {item.suggestions.brandVariants?.length > 0 && (
                                 <div>
                                   <p className="text-[10px] font-bold uppercase tracking-widest text-indigo-400 mb-1.5">Suggested Products <span className="normal-case font-normal text-slate-300 ml-1">hold to set default</span></p>
-                                  <div className="flex gap-2 overflow-x-auto pb-1" style={{scrollbarWidth:'none'}}
+                                  <div data-suggestion-rail className="flex gap-2 overflow-x-auto pb-1" style={{scrollbarWidth:'none'}}
                                     onTouchStart={e => e.stopPropagation()}
                                     onTouchMove={e => e.stopPropagation()}
                                     onTouchEnd={e => e.stopPropagation()}
@@ -2179,37 +2217,54 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
                             );
                           })()}
                         </div>
-                      </div>
-                    ))}
-                    <div ref={reviewEndRef} />
+                      </article>
+                      );
+                    })}
                   </div>
+                </section>
+              )}
+              </div>
 
-                  {/* Add to Bill button */}
-                  <div className="px-4 pb-20 pt-2 flex-shrink-0 border-t border-slate-100 bg-white flex items-center gap-2">
-                    {/* Red clear button — always visible, left of Add to Bill */}
+              <div className="shrink-0 border-t border-slate-200 bg-white">
+                <div className="mx-auto w-full max-w-3xl px-3 py-2 sm:px-5">
+                  {voiceMessage && mode === 'OCR' && (
+                    <div className="mb-2 flex items-start gap-2 rounded-lg bg-slate-100 px-3 py-2 text-sm text-slate-800">
+                      <div role="status" className="min-w-0 flex-1 break-words">{voiceMessage}
+                        {voiceMessage.startsWith('Sign in') && <button type="button" className="ml-2 font-semibold text-indigo-700 underline" onClick={connectVoice}>Sign in</button>}
+                      </div>
+                      <button type="button" className="inline-flex size-6 shrink-0 items-center justify-center rounded text-slate-600 hover:bg-slate-200" aria-label="Dismiss voice message" onClick={() => setVoiceMessage('')}>
+                        <X size={16} aria-hidden="true" />
+                      </button>
+                    </div>
+                  )}
+                  <div className={`flex flex-wrap items-center gap-2 ${isReviewing ? '' : 'justify-center'}`}>
+                    <BillingCatVoice controls={holdToSpeak()} isListening={isListening && correctingItemIdx === null} hindiMode={hindiMode} />
+                    {isReviewing && <>
                     <button
+                      type="button"
                       onClick={() => { stopVoiceInput(); setIsReviewing(false); setReviewItems([]); setOpenSuggestionIdx(null); globalTranscriptRef.current = ""; currentBreathRef.current = ""; setFinalTranscript(""); }}
-                      className="w-12 h-12 flex-shrink-0 flex items-center justify-center rounded-2xl bg-rose-50 border border-rose-200 text-rose-500 hover:bg-rose-100 active:scale-95 transition-all"
+                      className="flex size-11 shrink-0 items-center justify-center rounded-xl border border-slate-200 text-slate-600 hover:bg-rose-50 hover:text-rose-700"
                       aria-label="Clear items"
                     >
-                      <X size={20} strokeWidth={2.5} />
+                      <X size={18} aria-hidden="true" />
                     </button>
                     <button
+                      type="button"
                       onClick={confirmReview}
                       disabled={reviewItems.some(item => item.needsMatchReview)}
-                      className="flex-1 bg-gradient-to-r from-emerald-600 to-emerald-500 text-white font-bold py-3.5 rounded-2xl hover:from-emerald-500 hover:to-emerald-400 active:scale-[0.98] transition-all shadow-lg shadow-emerald-200 flex items-center justify-center gap-2 text-sm disabled:opacity-50 disabled:cursor-not-allowed"
+                      className="flex min-h-11 min-w-24 flex-1 items-center justify-center gap-1.5 whitespace-nowrap rounded-xl bg-emerald-700 px-2 py-2 text-sm font-semibold leading-tight text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:bg-slate-100 disabled:text-slate-500"
                     >
-                      <CheckCircle size={18} />
-                      Add {reviewItems.length} item{reviewItems.length !== 1 ? 's' : ''} to Bill
+                      <CheckCircle size={16} aria-hidden="true" className="hidden shrink-0 min-[360px]:block" />
+                      Add to bill
                     </button>
+                    </>}
                   </div>
                 </div>
-              )}
-
+              </div>
             </div>
 
             {/* Slide 1 - Bills */}
-            <div ref={slide1Ref} className="w-full shrink-0 overflow-y-auto p-4 space-y-5 sm:p-6">
+            <div ref={slide1Ref} className="w-full shrink-0 overflow-y-auto p-4 space-y-5 sm:p-6" inert={mode !== 'PENDING'}>
               <BillingBillSection
                 bills={allPendingBills} kind="pending" limit={5}
                 expanded={showMorePending} loading={loadingBills}
@@ -2228,7 +2283,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
             </div>
 
             {/* Slide 2 - Manual Search */}
-            <div ref={slide0Ref} className="w-full shrink-0 overflow-y-auto flex flex-col"
+            <div ref={slide0Ref} className="w-full shrink-0 overflow-y-auto flex flex-col" inert={mode !== 'MANUAL'}
               onTouchStart={() => { if (search.length > 0) searchInputRef.current?.blur(); }}
               onScroll={() => { if (search.length > 0) searchInputRef.current?.blur(); }}
             >
@@ -2456,23 +2511,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
         hidden={mode === 'MANUAL' && search.length > 0}
       />
 
-      {/* The cat's nose uses the existing hold-to-speak controls. */}
-      {voiceMessage && (
-        <div role="status"
-          className={`${dockStyles.voiceMessage} fixed left-1/2 -translate-x-1/2 z-50 max-w-sm w-[90%] rounded-xl bg-slate-900 px-4 py-3 text-center text-sm text-white shadow-lg`} onClick={() => setVoiceMessage('')}>
-          {voiceMessage}
-          {voiceMessage.startsWith('Sign in') && <button type="button" onClick={connectVoice}>Sign in</button>}
-        </div>
-      )}
-      {mode === 'OCR' && (
-      <BillingCatVoice
-        controls={holdToSpeak()}
-        isListening={isListening && correctingItemIdx === null}
-        hindiMode={hindiMode}
-        className={dockStyles.voiceAction}
-      />
-      )}
-
       {/* Cart Bottom Sheet — shown after "Add items to Bill" on mobile */}
       {/* Cart Bottom Sheet — mini bar when collapsed, full sheet when expanded */}
       {(showCartSheet || cart.length > 0) && (
@@ -2519,10 +2557,6 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
       )}
 
     </div>
-    {/* ── Developer Debug Panel (NEXT_PUBLIC_DEBUG=true only) ─────────── */}
-    {_isDebug && (
-      <DebugPanel dataRef={debugDataRef} updateTick={debugTick} />
-    )}
     </>
   );
 }

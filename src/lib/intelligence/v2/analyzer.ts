@@ -4,7 +4,7 @@ import { partitionTranscript, normalizeMobile, type CustomerFields } from '../co
 import { preferenceScores, type Memory } from '../memory';
 import type { CatalogueProduct } from '../nlu';
 import { createContextualRuntime, type ContextPrediction, type ModelFile } from './contextual-runtime';
-import { adjacentSlots, createCatalogueLookup, createProductKnowledge, discoverTerms, type KnowledgeFile } from './product-knowledge';
+import { adjacentSlots, createCatalogueLookup, createProductKnowledge, discoverTerms, hasCompleteProductIdentity, type KnowledgeFile } from './product-knowledge';
 import type { TranscriptEvent } from './transcript';
 import { classifyReviewCandidates, type CandidateTarget, type CandidateDecision } from './candidate-disposition';
 
@@ -59,7 +59,13 @@ export function createContextualAnalyzer(catalogue: CatalogueProduct[]) {
       knowledgeEnabled ? loadKnowledge().catch(() => undefined) : undefined,
     ]);
     const inference = predict(event.text);
-    const partition = partitionTranscript(event.text, {isProduct:phrase=>index.exact(phrase).length>0});
+    const partition = partitionTranscript(event.text, {
+      isProduct: phrase => index.exact(phrase).length > 0,
+      hasProductIdentity: phrase => {
+        matcher ??= createVoiceProductMatcher(catalogue);
+        return hasCompleteProductIdentity(matcher.match({name:phrase}));
+      },
+    });
     const customer = {...partition.customer};
     const products: ContextualProduct[] = [];
     const hasOrderContext = inference.intents.some(i=>i.name==='order'&&i.confidence>=.75);
@@ -69,7 +75,7 @@ export function createContextualAnalyzer(catalogue: CatalogueProduct[]) {
     const routingSpans = [...inference.spans.filter(s=>s.tag!=='PRODUCT'&&!lexical.some(exact=>s.start<exact.end&&s.end>exact.start)), ...productSpans].sort((a,b)=>a.start-b.start);
     for (const span of routingSpans.slice(0, 48)) {
       if (span.confidence < .65) continue;
-      if (span.tag === 'PHONE' && !customer.phone) {
+      if (span.tag === 'PHONE' && !customer.phone && !partition.customerUnclear) {
         const before = event.text.slice(Math.max(0, span.start - 32), span.start);
         if (/(?:mobile|phone|number|मोबाइल|फोन|नंबर)\s*(?:number|नंबर)?\s*(?:is|hai|है|:)?\s*$/iu.test(before)) customer.phone = normalizeMobile(span.text);
       }

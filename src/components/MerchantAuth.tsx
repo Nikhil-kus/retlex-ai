@@ -38,6 +38,7 @@ function GoogleIcon() {
 
 export default function MerchantAuth({ children }: { children: React.ReactNode }) {
   const path = usePathname();
+  const billingPage = /^\/(?:[^/]+\/)?billing\/?$/.test(path);
   const publicPage = /^\/qr\//.test(path) || /^\/[^/]+\/customer(?:\/|$)/.test(path) || path === '/customer' || path === '/discover' || path === '/offline';
   const [uid, setUid] = useState<string | null | undefined>(undefined);
   const [error, setError] = useState('');
@@ -99,5 +100,11 @@ export default function MerchantAuth({ children }: { children: React.ReactNode }
       </section>
     </main>
   );
-  return <div className="contents" key={uid}>{children}<button className="fixed right-2 top-2 z-50 rounded bg-white px-2 text-xs shadow" onClick={() => void signOut(getAuth(db.app))}>Sign out</button></div>;
+  return <div className="contents" key={uid}>
+    {children}
+    <button type="button" className={billingPage
+      ? 'fixed right-2 top-2.5 z-50 min-h-11 rounded-lg px-2 text-xs font-medium text-slate-700 hover:bg-slate-100'
+      : 'fixed right-2 top-2 z-50 rounded bg-white px-2 text-xs shadow'}
+      onClick={() => void signOut(getAuth(db.app))}>Sign out</button>
+  </div>;
 }

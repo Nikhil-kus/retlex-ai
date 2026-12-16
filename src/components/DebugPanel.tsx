@@ -5,6 +5,7 @@
  * Reads from debugDataRef; zero impact on app logic.
  */
 import { useState, useCallback, useEffect } from 'react';
+import { Bug } from 'lucide-react';
 
 // ── Trace types ───────────────────────────────────────────────────────────
 
@@ -261,13 +262,6 @@ export default function DebugPanel({ dataRef, updateTick }: Props) {
     transition: 'width 250ms ease, max-height 250ms ease',
     zIndex: 9999, display: 'flex', flexDirection: 'column', fontFamily: 'monospace',
   };
-  const fabStyle: React.CSSProperties = {
-    position: 'fixed', bottom: 20, right: 16, width: 44, height: 44,
-    borderRadius: '50%', background: open ? '#7c3aed' : '#1e293b',
-    border: '2px solid #7c3aed', color: '#fff', fontSize: 20, cursor: 'pointer',
-    display: 'flex', alignItems: 'center', justifyContent: 'center',
-    zIndex: 10000, boxShadow: '0 4px 12px rgba(0,0,0,0.5)', transition: 'background 200ms',
-  };
   const tabBtnStyle = (active: boolean): React.CSSProperties => ({
     padding: '4px 10px', borderRadius: '6px 6px 0 0', border: 'none',
     background: active ? '#1e293b' : 'transparent',
@@ -279,8 +273,11 @@ export default function DebugPanel({ dataRef, updateTick }: Props) {
 
   return (
     <>
-      <button style={fabStyle} onClick={() => setOpen(o => !o)} title="Developer Debug Panel">🐞</button>
-      <div style={panelStyle}>
+      <button type="button" className="inline-flex size-11 items-center justify-center rounded-lg text-violet-700 hover:bg-violet-50"
+        onClick={() => setOpen(o => !o)} aria-expanded={open} aria-label="Developer debug panel">
+        <Bug size={18} aria-hidden="true" />
+      </button>
+      <div style={panelStyle} inert={!open}>
         {/* Header */}
         <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', padding: '8px 14px', borderBottom: '1px solid #334155', flexShrink: 0 }}>
           <span style={{ color: hasTruncation ? '#f87171' : '#7c3aed', fontWeight: 700, fontSize: 13 }}>

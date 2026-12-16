@@ -3,7 +3,7 @@ import { createVoiceProductMatcher, voiceQuantityForProduct, type VoiceProduct, 
 import { classify, type Model } from './classifier';
 import trained from './model.json';
 import type { ContextualAnalysis } from './v2/analyzer';
-import { createCatalogueLookup } from './v2/product-knowledge';
+import { createCatalogueLookup, hasCompleteProductIdentity } from './v2/product-knowledge';
 import { partitionTranscript, type Span } from './coordinator';
 import { preferenceScores, type Memory, type Provider } from './memory';
 
@@ -22,7 +22,10 @@ export function createAnalyzer(catalogue:CatalogueProduct[]) {
   return (transcript:string,provider:Provider,memory:Memory,enableCorrection=true,context?:BillContext,conversational=false):Analysis=>{
     const start=performance.now();
     const original=transcript.slice(0,2000).replace(/[०-९]/g,d=>String(d.charCodeAt(0)-0x966));
-    const conversation = conversational ? {isProduct:(phrase:string)=>(lookup??=createCatalogueLookup(catalogue)).exact(phrase).length>0} : undefined;
+    const conversation = conversational ? {
+      isProduct: (phrase:string) => (lookup??=createCatalogueLookup(catalogue)).exact(phrase).length>0,
+      hasProductIdentity: (phrase:string) => hasCompleteProductIdentity(matcher.match({name:phrase})),
+    } : undefined;
     const partition=partitionTranscript(original,conversation);
     const intent=classify(model,original), customer=partition.customer;
     let text=partition.productText;

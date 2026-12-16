@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { ChevronDown, Settings2 } from 'lucide-react';
 import { buildVoskGrammar } from '@/lib/vosk-grammar';
 import { loadVosk, VoskRecognition, type LoadProgress, type VoskResources } from '@/lib/vosk-runtime';
 import type { VoiceProduct } from '@/lib/voice-product-matcher';
@@ -83,18 +84,20 @@ export default function VoiceEngineControl({ voice, busy, onRestore, onConnect, 
   voice: ReturnType<typeof useVoiceEngine>; busy: boolean; onRestore: () => void; onConnect: () => void; experimentalControls?: ReactNode;
 }) {
   const [expanded, setExpanded] = useState(false);
-  return <div className="min-w-0 shrink-0 border-b border-slate-100 bg-slate-50 px-4 py-2 text-xs">
+  return <div className="min-w-0 rounded-xl border border-slate-200 bg-white text-sm">
     <button type="button" onClick={() => setExpanded(value => !value)} aria-expanded={expanded}
-      aria-controls="voice-engine-settings" className="flex w-full items-center justify-between py-1 text-left font-semibold text-slate-700">
-      <span>Voice: {voice.engine === 'browser' ? 'Current recognition' : 'Vosk offline · experimental'}</span>
-      <span>{expanded ? 'Hide settings' : 'Voice settings'}</span>
+      aria-controls="voice-engine-settings" className="flex min-h-11 w-full items-center gap-2 rounded-xl px-3 py-1 text-left text-slate-800">
+      <Settings2 size={16} className="shrink-0 text-slate-500" aria-hidden="true" />
+      <span className="shrink-0 font-semibold">Voice settings</span>
+      <span className="ml-auto min-w-0 truncate text-xs text-slate-600">{voice.engine === 'browser' ? 'Current recognition' : 'Vosk offline'}</span>
+      <ChevronDown size={16} aria-hidden="true" className={`shrink-0 text-slate-500 ${expanded ? 'rotate-180' : ''}`} />
     </button>
-    {expanded && <div id="voice-engine-settings" className="mt-2 max-h-[38vh] space-y-3 overflow-y-auto pb-2">
+    {expanded && <div id="voice-engine-settings" className="space-y-3 border-t border-slate-100 p-3 text-xs">
       <p className="text-slate-600">Compare Hindi voice recognition using your store inventory. Review every product and quantity before adding to a bill.</p>
       {experimentalControls}
       {voice.engine === 'browser' && <div>
         {voice.android ? <>
-          <p className="text-slate-700">Original voice recognition uses the microphone on its own. For an unclear product, hold that product’s card to correct it using Gnani.</p>
+          <p className="text-slate-700">Original voice recognition uses the microphone on its own. Hold the product’s correction button to retry it with Gnani.</p>
           <label className="mt-2 flex items-start gap-2">
             <input type="checkbox" className="mt-1" checked={voice.androidAutomatic} disabled={busy}
               onChange={event => voice.setAndroidAutomatic(event.target.checked)} />

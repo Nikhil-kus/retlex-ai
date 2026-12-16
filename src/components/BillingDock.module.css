@@ -2,6 +2,7 @@
   --billing-dock-cart-offset: 0px;
   --billing-dock-reserve: calc(88px + env(safe-area-inset-bottom, 0px));
   position: relative;
+  max-height: 100dvh;
   padding-bottom: calc(var(--billing-dock-reserve) + var(--billing-dock-cart-offset));
 }
 
@@ -10,20 +11,10 @@
   --billing-dock-cart-offset: 0px;
 }
 
-.voiceAction {
-  bottom: calc(1.5rem + var(--billing-dock-reserve));
-}
-
-.page[data-has-cart='true'] .voiceAction {
-  bottom: calc(5rem + var(--billing-dock-reserve));
-}
-
-.voiceMessage {
-  bottom: calc(19rem + var(--billing-dock-reserve));
-}
-
-.page[data-has-cart='true'] .voiceMessage {
-  bottom: calc(22.5rem + var(--billing-dock-reserve));
+.correctionButton {
+  touch-action: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 .dock {
@@ -150,16 +141,6 @@
 @media (max-width: 1023px) {
   .page[data-has-cart='true']:not([data-dock-hidden='true']) {
     --billing-dock-cart-offset: 64px;
-  }
-}
-
-@media (max-height: 600px) {
-  .voiceAction {
-    bottom: var(--billing-dock-reserve);
-  }
-
-  .page[data-has-cart='true'] .voiceAction {
-    bottom: calc(3.5rem + var(--billing-dock-reserve));
   }
 }
 

@@ -6,10 +6,11 @@ import { transpileModule, ScriptTarget } from 'typescript';
 import { parseVoiceItems } from './voice-parser';
 import { createVoiceProductMatcher, normalizeVoiceName, voiceQuantityForProduct } from './voice-product-matcher';
 import { canCorrectProductByVoice } from './voice-review';
-import { partitionTranscript, applyEmptyCustomer } from './intelligence/coordinator';
+import { partitionTranscript, applyEmptyCustomer, phoneFromFinalSegments } from './intelligence/coordinator';
 import { createContextualRuntime, type ModelFile } from './intelligence/v2/contextual-runtime';
 import { candidateDecisions, type CandidateTarget } from './intelligence/v2/candidate-disposition';
 import { dismissUnconfirmedCards, gatherCandidateTargets } from './intelligence/v2/candidate-disposition';
+import { createCatalogueLookup, hasCompleteProductIdentity } from './intelligence/v2/product-knowledge';
 
 // Exercise the actual page handlers with browser recognition events under our control.
 const source = readFileSync('src/components/pages/BillingWorkspace.tsx', 'utf8');
@@ -32,7 +33,8 @@ function setup() {
   const original = { name: 'wrong name', productId: null, price: 0, quantity: 3, unit: 'pc', parsedQty: 3, parsedUnit: 'pc', hasExplicitQty: true };
   const scope: any = {
       intelligence: { flags: { enabled: false }, isAssistanceEnabled:()=>true, observe:(text:string)=>scope.intelligenceObserved.push(text), debug:false, rank: (_item:any, suggestions:any) => suggestions, mark: (_original:any, chosen:any) => chosen, markProvider: (card:any) => card, capture: () => null, commit: () => {} },
-    partitionTranscript, gatherCandidateTargets, dismissUnconfirmedCards, pendingPhoneRef:{current:null}, voiceCatalogue:{exact:()=>[]}, customerRevisionRef: {current:0}, cart: [],
+    partitionTranscript, phoneFromFinalSegments, hasCompleteProductIdentity, gatherCandidateTargets, dismissUnconfirmedCards, pendingPhoneRef:{current:null}, voiceCatalogue:{exact:()=>[]}, customerRevisionRef: {current:0}, cart: [],
+    customerInfoRef: {get current() {return scope.customerDraft;}},
     customerDraft: {name:'',phone:'',address:''}, intelligenceObserved: [] as string[],
     setIntelligenceKey:()=>{}, setIntelligenceTrace:()=>{},
     applyIntelligenceCustomer:(values:any)=>{const result=applyEmptyCustomer(scope.customerDraft,values);scope.customerDraft=result.draft;return result;},
@@ -54,7 +56,7 @@ function setup() {
     initialShop: { id: 'test' }, pendingRequests: { current: new Set() }, automaticRef: { current: null }, voicePrefsCache: { get: () => null },
     startAutomaticReview: (...args: Parameters<typeof startAutomaticReview>) => {
       const review = startAutomaticReview(args[0], args[1], args[2], args[3], args[4], args[5] === null ? null : {
-        initialized: Promise.resolve(), audio: Promise.resolve(null), stop() {}, abort() {},
+        initialized: Promise.resolve(), started: Promise.resolve(), audio: Promise.resolve(null), stop() {}, abort() {},
         track: () => scope.track, markStart() {}, takeClip: () => scope.clips ? scope.clips.shift() : audio,
       }, args[6]);
       return { ...review, start: (begin: () => void) => begin() };
@@ -276,10 +278,12 @@ test('cancellation, capture loss, backgrounding and unmount cancel the correctio
   }
 });
 
-test('controls inside the card do not open the mic; keyboard hold stops on key release', () => {
+test('the dedicated correction button accepts a pointer on its icon; keyboard hold stops on key release', () => {
   const h = setup();
   h.card.onPointerDown(h.pointer(1, true));
-  assert.equal(h.scope.recognitionRef.current, null);
+  assert.equal(h.recordings.length, 1);
+  h.card.onPointerCancel(h.pointer());
+  assert.equal(h.scope.correctionRef.current, null);
   const element = {};
   const key = { key: ' ', target: element, currentTarget: element, preventDefault() {}, repeat: false };
   h.main.onKeyDown(key);
@@ -735,7 +739,7 @@ test('Android drops a late missed-item response after another hold begins', asyn
 test('optional recorder initialization does not delay native recognition', () => {
   const ready = Promise.withResolvers<void>();
   const review = startAutomaticReview(new AbortController().signal, () => [], async () => '', () => {}, () => {}, {
-    initialized: ready.promise, audio: Promise.resolve(null), stop() {}, abort() {},
+    initialized: ready.promise, started: ready.promise, audio: Promise.resolve(null), stop() {}, abort() {},
     track: () => undefined, markStart() {}, takeClip: () => null,
   });
   let started = false;
@@ -960,6 +964,7 @@ test('v2 keeps earlier cards and never treats explicitly incomplete mobile digit
   assert.equal(h.scope.reviewItems[1].productId,'rice');
   assert.equal(h.scope.reviewItems[1].quantity,2);
   assert.equal(h.scope.customerDraft.phone,'');
+  assert.match(h.scope.setVoiceMessageValue, /mobile number incomplete/i);
 });
 
 test('v2 strips the billing command verb from a draft name and routes grouped mobile digits',()=>{
@@ -999,4 +1004,82 @@ test('v2 joins confirmed phone context over consecutive holds without producing 
   h.finish('43210');
   assert.equal(h.scope.customerDraft.phone,'9876543210');
   assert.deepEqual(h.scope.reviewItems,[]);
+});
+
+test('v2 feeds clean product phrases to the existing matcher while routing the mobile number to the draft', () => {
+  const h = conversationSetup();
+  h.scope.intelligence.flags = {...h.scope.intelligence.flags, contextual:true, productCoordination:true};
+  h.scope.voiceMatcherRef.current = createVoiceProductMatcher([
+    {id:'rice', name:'Rice', localName:'चावल', price:50, baseUnit:'kg'},
+    {id:'salt', name:'Loose Salt', localName:'नमक', price:20, baseUnit:'kg'},
+  ]);
+  h.main.onPointerDown(h.pointer());
+  h.speak('उसका नंबरहै ९८765 ४३210 और पाँच किलो चाहिए मुझको चावल और एक किलो चाहिए नमक');
+  assert.deepEqual(h.scope.reviewItems.map((item: {productId: string; quantity: number; unit: string}) =>
+    [item.productId,item.quantity,item.unit]), [['rice',5,'kg'],['salt',1,'kg']]);
+  assert.equal(h.scope.customerDraft.phone, '');
+  h.main.onPointerUp(h.pointer()); h.advance(500); h.scope.recognitionRef.current.onend();
+  assert.equal(h.scope.customerDraft.phone, '9876543210');
+  assert.equal(h.scope.reviewItems.length, 2);
+  assert.equal(h.uploads.length, 0);
+});
+
+test('v2 uses distinct final result segments to recover repeated digits in the mobile draft', () => {
+  const h = conversationSetup();
+  h.scope.intelligence.flags = {...h.scope.intelligence.flags, contextual:true, productCoordination:true};
+  h.main.onPointerDown(h.pointer());
+  const recognition = h.scope.recognitionRef.current;
+  recognition.onresult({results:['उसका नंबरहै 98 76 54','54 32'].map(transcript => ({0:{transcript}, isFinal:true}))});
+  assert.equal(h.scope.setFinalTranscriptValue, 'उसका नंबरहै 98 76 54 32');
+  h.main.onPointerUp(h.pointer()); h.advance(500); recognition.onend();
+  assert.equal(h.scope.customerDraft.phone, '9876545432');
+  assert.deepEqual(h.scope.reviewItems, []);
+  assert.equal(h.uploads.length, 0);
+});
+
+test('a natural bill request keeps the product cards immediate and fills three clean customer fields on release', () => {
+  const h = conversationSetup();
+  h.scope.intelligence.flags = {...h.scope.intelligence.flags, contextual:true, productCoordination:true};
+  const products = [
+    {id:'rice',name:'Rice',localName:'चावल',price:55,baseUnit:'kg'},
+    {id:'suji',name:'Suji',localName:'सूजी',price:45,baseUnit:'kg'},
+    {id:'salt',name:'Namak Khula',localName:'खुला नमक',price:20,baseUnit:'kg'},
+  ];
+  h.scope.voiceCatalogue = createCatalogueLookup(products);
+  h.scope.voiceMatcherRef.current = createVoiceProductMatcher(products);
+  h.main.onPointerDown(h.pointer());
+  h.speak('हाँ भैया एक काम कीजिए नमक चाहिए तो दो किलो डाल दीजिए और तीन किलो चावल और आधा किलो सूजी राहुल शर्मा के नाम पर बिल बना दीजिएगा उसका फोन नंबर में लिख दीजिए 9876543210 और एड्रेस में लिख दीजिएगा सुरगांव जोशी');
+  assert.deepEqual(h.scope.reviewItems.map((item: {productId: string; quantity: number; unit: string}) =>
+    [item.productId,item.quantity,item.unit]), [['salt',2,'kg'],['rice',3,'kg'],['suji',0.5,'kg']]);
+  assert.deepEqual(h.scope.customerDraft, {name:'',phone:'',address:''});
+  h.main.onPointerUp(h.pointer()); h.advance(500); h.scope.recognitionRef.current.onend();
+  assert.deepEqual(h.scope.customerDraft, {name:'राहुल शर्मा',phone:'9876543210',address:'सुरगांव जोशी'});
+  assert.equal(h.scope.reviewItems.length, 3);
+  assert.equal(h.uploads.length, 0);
+});
+
+test('a repeated bill request and named address do not produce unknown cards across Android speech results', () => {
+  const h = conversationSetup();
+  h.scope.intelligence.flags = {...h.scope.intelligence.flags, contextual:true, productCoordination:true};
+  const products = [
+    {id:'rice',name:'Rice',localName:'चावल',price:55,baseUnit:'kg'},
+    {id:'suji',name:'Suji',localName:'सूजी',price:45,baseUnit:'kg'},
+  ];
+  h.scope.voiceCatalogue = createCatalogueLookup(products);
+  h.scope.voiceMatcherRef.current = createVoiceProductMatcher(products);
+  h.main.onPointerDown(h.pointer());
+  const recognition = h.scope.recognitionRef.current;
+  const chunks = ['1 kg चावल, 2 kg सूजी। निखिल के नाम से', 'बिल बनाना है और निखिल का फोन नंबर है 9876543210।',
+    'निखिल का address है सुरगांव जोशी।', 'इसका ना निखिल के नाम से पूरा एक बिल बना दो'];
+  const cards = () => h.scope.reviewItems.map((item: {productId: string; quantity: number; unit: string}) => [item.productId,item.quantity,item.unit]);
+  const expected = [['rice',1,'kg'],['suji',2,'kg']];
+  for (let count=1; count<=chunks.length; count++) {
+    recognition.onresult({results:chunks.slice(0,count).map(transcript=>({0:{transcript},isFinal:true}))});
+    assert.deepEqual(cards(),expected,`Result ${count}`);
+  }
+  assert.deepEqual(h.scope.customerDraft,{name:'',phone:'',address:''});
+  h.main.onPointerUp(h.pointer()); h.advance(500); recognition.onend();
+  assert.deepEqual(h.scope.customerDraft,{name:'निखिल',phone:'9876543210',address:'सुरगांव जोशी'});
+  assert.deepEqual(cards(),expected);
+  assert.equal(h.uploads.length,0);
 });

@@ -1,5 +1,6 @@
 'use client';
 import { useState } from 'react';
+import { ChevronDown } from 'lucide-react';
 import type { useIntelligence } from './use-intelligence';
 import { enableIntelligenceV2, type Flags } from './memory';
 import type { Span } from './coordinator';
@@ -62,15 +63,21 @@ export function IntelligencePreview({engine,revision}:{engine:ReturnType<typeof 
   const a=engine.preview.analysis;
   const products=a.products.filter(p=>!engine.flags.contextual||p.kind!=='add'||p.candidates.length>0);
   if(!products.length&&!a.contextual?.products.some(p=>p.candidates.length)&&!Object.keys(a.customer).length&&!a.payment&&a.discount===undefined)return null;
-  return <div className="mx-4 my-1 rounded-xl border border-slate-200 bg-slate-50 p-2 text-xs text-slate-800">
-    <p className="font-semibold">Intelligence suggestions — review only</p>
-    {a.conflict&&<p className="text-amber-800">Check against the current bill. No products, payments or orders are automatically changed.</p>}
-    {products.map((p,i)=><p key={i}>{p.kind}: {p.quantity} {p.unit} • {p.candidates.map(c=>c.name).join(' / ')||p.spoken}</p>)}
-    {a.contextual?.products.filter(p=>p.candidates.length).map((p,i)=><p key={'v2-'+i}>Contextual match {p.text} · {p.candidates.slice(0,3).map(c=>c.name).join(' / ')}</p>)}
-    {a.customer.name&&<p>Customer: {a.customer.name}</p>}
-    {a.customer.phone&&<p>Mobile: {a.customer.phone}</p>}
-    {a.customer.address&&<p>Address: {a.customer.address}</p>}
-    {a.discount!==undefined&&<p>Discount: ₹{a.discount}</p>}
-    {a.payment&&<p>Payment: {a.payment.method}{a.payment.received!==undefined?' ₹'+a.payment.received:''}{a.payment.balanceCredit?' / balance credit':''}</p>}
-  </div>;
+  return <details className="group mt-2 rounded-xl border border-slate-200 bg-white">
+    <summary className="flex min-h-11 cursor-pointer list-none items-center gap-2 px-3 text-sm marker:content-none [&::-webkit-details-marker]:hidden">
+      <span className="font-semibold text-slate-900">Intelligence suggestions</span>
+      <span className="ml-auto shrink-0 text-xs text-slate-600">Review only</span>
+      <ChevronDown size={16} aria-hidden="true" className="shrink-0 text-slate-500 group-open:rotate-180" />
+    </summary>
+    <div className="space-y-1 break-words border-t border-slate-100 px-3 py-2 text-xs leading-5 text-slate-800">
+      {a.conflict&&<p className="text-amber-800">Check suggestions against the current bill before applying changes.</p>}
+      {products.map((p,i)=><p key={i}>{p.kind}: {p.quantity} {p.unit} • {p.candidates.map(c=>c.name).join(' / ')||p.spoken}</p>)}
+      {a.contextual?.products.filter(p=>p.candidates.length).map((p,i)=><p key={'v2-'+i}>Contextual match {p.text} · {p.candidates.slice(0,3).map(c=>c.name).join(' / ')}</p>)}
+      {a.customer.name&&<p>Customer: {a.customer.name}</p>}
+      {a.customer.phone&&<p>Mobile: {a.customer.phone}</p>}
+      {a.customer.address&&<p>Address: {a.customer.address}</p>}
+      {a.discount!==undefined&&<p>Discount: ₹{a.discount}</p>}
+      {a.payment&&<p>Payment: {a.payment.method}{a.payment.received!==undefined?' ₹'+a.payment.received:''}{a.payment.balanceCredit?' / balance credit':''}</p>}
+    </div>
+  </details>;
 }

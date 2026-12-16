@@ -92,6 +92,19 @@ test('contextual worker analysis does not suggest glossary-only or out-of-stock 
   assert.ok(customer.products.every(p=>p.candidates.length===0));
 });
 
+test('contextual suggestions use the same customer boundaries as the billing cards', async (context) => {
+  context.mock.method(globalThis,'fetch',async(path:string)=>Response.json(path.endsWith('model.json')?model:knowledge));
+  const catalogue = [
+    {id:'rice',name:'Rice',localName:'चावल',baseUnit:'kg',price:50},
+    {id:'suji',name:'Suji',localName:'सूजी',baseUnit:'kg',price:45},
+    {id:'salt',name:'Salt',localName:'नमक',baseUnit:'kg',price:20},
+  ];
+  const text = '1 kg चावल, 2 kg सूजी निखिल के नाम से बिल बनाना है और निखिल का फोन नंबर है 9876543210 निखिल का address है सुरगांव जोशी इसका ना निखिल के नाम से पूरा एक बिल बना दो';
+  const result = await createContextualAnalyzer(catalogue)({text,provider:'browser',phase:'final',billId:'test-bill',utteranceId:'test-utterance'},emptyMemory('test'),true,true);
+  assert.deepEqual(result.customer,{name:'निखिल',phone:'9876543210',address:'सुरगांव जोशी'});
+  assert.deepEqual([...new Set(result.products.flatMap(product=>product.candidates.map(candidate=>candidate.id)))].sort(),['rice','suji']);
+});
+
 test('contextual product proposals only add live candidates to the original review card',()=>{
   const proposal:ContextualProduct={text:'tata namak',confidence:.95,knowledge:[],explicit:false,
     candidates:[{id:'s',name:'Tata Salt',evidence:'catalogue'},{id:'withdrawn',name:'Withdrawn',evidence:'learned'},

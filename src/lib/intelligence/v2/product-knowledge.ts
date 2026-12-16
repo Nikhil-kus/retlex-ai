@@ -1,4 +1,4 @@
-import { normalizeVoiceName, type VoiceProduct } from '../../voice-product-matcher';
+import { normalizeVoiceName, type VoiceMatch, type VoiceProduct } from '../../voice-product-matcher';
 import type { ContextSpan } from './contextual-runtime';
 
 export type KnowledgeEntry = { name: string; aliases: string[]; source: string; category: string; brand: string };
@@ -39,6 +39,12 @@ export function createCatalogueLookup<T extends VoiceProduct>(catalogue: readonl
   return {
     exact: (text: string) => names.get(key(text)) ?? [],
   };
+}
+
+/** Boundary evidence for spoken quantities. Any product or variant selection still belongs to the billing matcher. */
+export function hasCompleteProductIdentity(match: VoiceMatch<VoiceProduct> | undefined) {
+  return match?.candidates.some(candidate => candidate.eligible && candidate.identityComplete &&
+    candidate.missingTokens.length === 0 && candidate.coverage >= .9) ?? false;
 }
 
 export function adjacentSlots(spans: ContextSpan[], product: ContextSpan) {
