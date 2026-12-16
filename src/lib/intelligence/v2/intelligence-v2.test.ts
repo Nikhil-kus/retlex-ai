@@ -4,7 +4,7 @@ import {test} from 'node:test';
 import {applyEmptyCustomer,partitionTranscript} from '../coordinator';
 import {emptyMemory} from '../memory';
 import {createContextualAnalyzer,type ContextualProduct} from './analyzer';
-import {attachContextualSuggestions} from './catalogue-reconciliation';
+import {attachContextualSuggestions,learnedReviewCandidates} from './catalogue-reconciliation';
 import {createContextualRuntime,type ModelFile} from './contextual-runtime';
 import {createCatalogueLookup,createProductKnowledge,discoverTerms,type KnowledgeFile} from './product-knowledge';
 
@@ -105,4 +105,38 @@ test('contextual product proposals only add live candidates to the original revi
   assert.equal(resolved,committed);
   assert.equal(stale,manual);
   assert.equal(priced,explicit);
+});
+
+test('explicit filler and phone routing have a catalogue-guarded fallback for unknown terms',()=>{
+  const options={isProduct:(phrase:string)=>phrase==='मुझे वाला साबुन'};
+  for(const phrase of ['मुझे','दे दो','ऑर्डर अब मैं बोलने जा रहा हूं','भैया अब मैं बोलने जा रही हूँ']){
+    assert.equal(partitionTranscript(phrase,options).productText,'',phrase);
+  }
+  assert.equal(partitionTranscript('मुझे वाला साबुन दे दो',options).productText,'मुझे वाला साबुन');
+  assert.equal(partitionTranscript('मुझे दो किलो अनजान नाम दे दो',options).productText,'दो किलो अनजान नाम');
+  assert.equal(partitionTranscript('दो किलो चावल मत दे दो',options).productText,'दो किलो चावल मत दे दो');
+  assert.equal(partitionTranscript('number 10 biscuit',options).productText,'number 10 biscuit');
+  assert.equal(partitionTranscript('दो किलो चावल 8570',options).phoneUnclear,undefined);
+  assert.equal(partitionTranscript('नाम है कविता शर्मा',options).customer.name,'कविता शर्मा');
+  assert.equal(partitionTranscript('मोबाइल नंबर है',options).phoneUnclear,true);
+  assert.equal(partitionTranscript('मोबाइल नंबर है',options).productText,'');
+  const incomplete=partitionTranscript('फोन नंबर 8570 दो किलो चावल',options);
+  assert.equal(incomplete.phoneUnclear,true);
+  assert.equal(incomplete.customer.phone,undefined);
+  assert.equal(incomplete.productText,'दो किलो चावल');
+  const complete=partitionTranscript('ग्राहक का नंबर है ९८७६५, ४३२१० दो किलो चावल',options);
+  assert.equal(complete.customer.phone,'9876543210');
+  assert.equal(complete.productText,'दो किलो चावल');
+});
+
+test('learned review suggestions require current stock and a compatible spoken quantity',()=>{
+  const shelf=[
+    {id:'r',name:'Loose Basmati Rice',baseUnit:'kg',baseQuantity:1,stockQuantity:10},
+    {id:'old',name:'Old rice',baseUnit:'kg',stockQuantity:0},
+    {id:'b',name:'Soda 1L',baseUnit:'l',baseQuantity:1,stockQuantity:10},
+  ];
+  const scores=new Map([['r',1],['old',2],['b',3],['deleted',4]]);
+  assert.deepEqual(learnedReviewCandidates(shelf,scores,[],2,'kg').map(p=>p.id),['r']);
+  assert.deepEqual(learnedReviewCandidates(shelf,scores,[shelf[0]],2,'kg'),[]);
+  assert.deepEqual(learnedReviewCandidates(shelf,new Map(),[],2,'kg'),[]);
 });

@@ -12,10 +12,11 @@ import { useIntelligence } from '@/lib/intelligence/use-intelligence';
 import { IntelligenceControls, IntelligencePreview, type IntelligenceTrace } from '@/lib/intelligence/controls';
 import { partitionTranscript, applyEmptyCustomer, type CustomerFields } from '@/lib/intelligence/coordinator';
 import { attachContextualSuggestions } from '@/lib/intelligence/v2/catalogue-reconciliation';
+import { createCatalogueLookup } from '@/lib/intelligence/v2/product-knowledge';
 import { correctionHeaders, signInForCorrection } from '@/lib/correction-headers';
 import { startCorrectionRecording } from '@/lib/correction-recording';
 
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useRef, useMemo } from 'react';
 import { useRouter } from 'next/navigation';
 import { Search, Camera, FileText, Upload, Plus, Minus, Trash, CheckCircle, ShoppingCart, X, Package, Pencil } from 'lucide-react';
 import { useHindi, CATEGORY_HINDI, CATEGORY_IMAGES } from '@/lib/hindi-context';
@@ -585,6 +586,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     setVoiceMessage('');
     const intelligenceEnabled = intelligence.flags.enabled && intelligence.flags.nlu;
     const assistance = intelligenceEnabled && intelligence.flags.assistance && !intelligence.flags.shadow;
+    const useConversationalRouting = intelligence.flags.contextual && intelligence.flags.productCoordination;
+    const conversation = useConversationalRouting ? {isProduct:(phrase:string)=>voiceCatalogue.exact(phrase).length>0} : undefined;
     const utteranceId = intelligenceEnabled ? crypto.randomUUID() : '';
     const customerRevision = assistance ? customerRevisionRef.current : -1;
     if (intelligenceEnabled) setIntelligenceKey('');
@@ -593,7 +596,7 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     let unconfirmedCards = new Set<any>();
     const productText = (text: string) => {
       if (!assistance) return text;
-      const residual = intelligence.flags.customerExtraction === false ? text : partitionTranscript(text).productText;
+      const residual = intelligence.flags.customerExtraction === false ? text : partitionTranscript(text, conversation).productText;
       // A spoken exclusion is an instruction to leave this item out of the current
       // utterance. The user's confirmed cart and earlier review cards stay intact.
       if (intelligence.flags.contextual && intelligence.flags.productCoordination &&
@@ -636,9 +639,12 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
     const finishIntelligence = (text:string, provider:'browser'|'vosk'|'gnani', id:string) => {
       if (!intelligenceEnabled || request.signal.aborted || automaticRef.current !== request || !text.trim()) return;
       const start = performance.now();
-      const parsed = partitionTranscript(text);
+      const parsed = partitionTranscript(text, conversation);
       const result = assistance && intelligence.flags.customerExtraction !== false && intelligence.isAssistanceEnabled() && customerRevisionRef.current === customerRevision
         ? applyIntelligenceCustomer(parsed.customer) : {applied:[],conflicts:Object.keys(parsed.customer)};
+      if (assistance && intelligence.flags.customerExtraction !== false && parsed.phoneUnclear && !parsed.customer.phone) {
+        setVoiceMessage('I heard part of the mobile number. Say all 10 digits again or enter it in the draft.');
+      }
       setIntelligenceKey(id);
       intelligence.observe(text, provider, id, cart.filter(i=>i.productId).map(i=>({id:i.productId,quantity:i.quantity,unit:i.unit})), analysis => {
         if(request.signal.aborted || automaticRef.current !== request || customerRevisionRef.current !== customerRevision || !intelligence.isAssistanceEnabled()) return;
@@ -1137,6 +1143,8 @@ export default function BillingPage({ initialShop }: { initialShop: Shop }) {
   const [mode, setMode] = useState<'MANUAL' | 'OCR' | 'PENDING'>('OCR');
   const voiceEngine = useVoiceEngine(catalog);
   const intelligence = useIntelligence(shop.id, catalog);
+  const voiceCatalogue = useMemo(() => intelligence.flags.contextual && intelligence.flags.productCoordination
+    ? createCatalogueLookup(catalog) : createCatalogueLookup([]), [catalog, intelligence.flags.contextual, intelligence.flags.productCoordination]);
   const connectVoice = async () => {
     try {
       await signInForCorrection(shop.id);

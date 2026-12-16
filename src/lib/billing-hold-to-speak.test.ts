@@ -29,7 +29,7 @@ function setup() {
   const original = { name: 'wrong name', productId: null, price: 0, quantity: 3, unit: 'pc', parsedQty: 3, parsedUnit: 'pc', hasExplicitQty: true };
   const scope: any = {
       intelligence: { flags: { enabled: false }, isAssistanceEnabled:()=>true, observe:(text:string)=>scope.intelligenceObserved.push(text), debug:false, rank: (_item:any, suggestions:any) => suggestions, mark: (_original:any, chosen:any) => chosen, markProvider: (card:any) => card, capture: () => null, commit: () => {} },
-    partitionTranscript, customerRevisionRef: {current:0}, cart: [],
+    partitionTranscript, voiceCatalogue:{exact:()=>[]}, customerRevisionRef: {current:0}, cart: [],
     customerDraft: {name:'',phone:'',address:''}, intelligenceObserved: [] as string[],
     setIntelligenceKey:()=>{}, setIntelligenceTrace:()=>{},
     applyIntelligenceCustomer:(values:any)=>{const result=applyEmptyCustomer(scope.customerDraft,values);scope.customerDraft=result.draft;return result;},
@@ -930,4 +930,39 @@ test('cancelled native hold cannot apply customer fields on a late end callback'
   const h=conversationSetup();h.main.onPointerDown(h.pointer());h.speak('Rahul Sharma ke naam se bill bana do');
   h.main.onPointerCancel(h.pointer());h.scope.recognitionRef.current.onend();
   assert.equal(h.scope.customerDraft.name,'');assert.deepEqual(h.scope.intelligenceObserved,[]);
+});
+
+test('v2 routes the reported Hindi preamble without a phantom card and keeps actual items immediate',()=>{
+  const h=conversationSetup();
+  h.scope.intelligence.flags={...h.scope.intelligence.flags,contextual:true,productCoordination:true};
+  h.main.onPointerDown(h.pointer());
+  h.scope.recognitionRef.current.onresult({results:[{0:{transcript:'ऑर्डर अब मैं बोलने'},isFinal:false}]});
+  h.speak('ऑर्डर अब मैं बोलने जा रहा हूं मुझे दो किलो चावल दे दो और एक किलो जोरबिक्स');
+  const cards=h.scope.reviewItems;
+  assert.equal(cards.length,2);
+  assert.deepEqual([cards[0].productId,cards[0].quantity,cards[0].unit],['rice',2,'kg']);
+  assert.equal(cards[1].productId,null);
+  assert.equal(cards[1].needsMatchReview,true);
+  assert.match(cards[1].spokenWord,/जोरबिक्स/u);
+  assert.equal(h.uploads.length,0);
+});
+
+test('v2 keeps earlier cards and never treats explicitly incomplete mobile digits as a product quantity',()=>{
+  const h=conversationSetup();
+  h.scope.reviewItems=[h.unchanged];
+  h.scope.intelligence.flags={...h.scope.intelligence.flags,contextual:true,productCoordination:true};
+  h.finish('मोबाइल नंबर 8570 और दो किलो चावल दे दो');
+  assert.equal(h.scope.reviewItems.length,2);
+  assert.equal(h.scope.reviewItems[0].productId,'existing');
+  assert.equal(h.scope.reviewItems[1].productId,'rice');
+  assert.equal(h.scope.reviewItems[1].quantity,2);
+  assert.equal(h.scope.customerDraft.phone,'');
+});
+
+test('v2 strips the billing command verb from a draft name and routes grouped mobile digits',()=>{
+  const h=conversationSetup();
+  h.scope.intelligence.flags={...h.scope.intelligence.flags,contextual:true,productCoordination:true};
+  h.finish('बिल बना दो कविता शर्मा मोबाइल नंबर है 98765 43210 दो किलो चावल');
+  assert.deepEqual(h.scope.customerDraft,{name:'कविता शर्मा',phone:'9876543210',address:''});
+  assert.deepEqual(h.scope.reviewItems.map((item:any)=>[item.productId,item.quantity]),[['rice',2]]);
 });

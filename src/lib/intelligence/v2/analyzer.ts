@@ -56,7 +56,7 @@ export function createContextualAnalyzer(catalogue: CatalogueProduct[]) {
       knowledgeEnabled ? loadKnowledge().catch(() => undefined) : undefined,
     ]);
     const inference = predict(event.text);
-    const partition = partitionTranscript(event.text);
+    const partition = partitionTranscript(event.text, {isProduct:phrase=>index.exact(phrase).length>0});
     const customer = {...partition.customer};
     const products: ContextualProduct[] = [];
     const hasOrderContext = inference.intents.some(i=>i.name==='order'&&i.confidence>=.75);

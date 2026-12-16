@@ -1,9 +1,11 @@
+import { findConversationalSpans } from './v2/conversation';
+
 /** Fast, conservative span partitioning shared by the primary UI and local NLU.
  * No catalogue guessing, no network, no financial or destructive actions.
  */
 export type CustomerFields={name?:string;phone?:string;address?:string};
-export type Span={start:number;end:number;kind:'customer-name'|'mobile'|'address'|'filler'|'billing-instruction';value?:string;confidence:'explicit';completeness?:'locality'|'address'};
-export type Partition={original:string;productText:string;customer:CustomerFields;spans:Span[]};
+export type Span={start:number;end:number;kind:'customer-name'|'mobile'|'address'|'filler'|'billing-instruction';value?:string;confidence:'explicit';join?:'space';completeness?:'locality'|'address'};
+export type Partition={original:string;productText:string;customer:CustomerFields;spans:Span[];phoneUnclear?:boolean};
 const word='[\\p{L}\\p{M}]';
 const edge='(?<![\\p{L}\\p{M}\\d])';
 const end='(?![\\p{L}\\p{M}\\d])';
@@ -38,13 +40,15 @@ export function normalizeMobile(value:string):string|undefined {
  return /^[6-9]\d{9}$/.test(phone)?phone:undefined;
 }
 const fillerWhole=new RegExp('^(?:[\\s,;.?!]*(?:'+prefix+'|ji|theek hai|thik hai|okay|ok|yes|जी|ठीक है|अच्छा|ओके))+[\\s,;.?!]*$','iu');
-export function partitionTranscript(original:string):Partition{
+type ConversationalContext = { isProduct: (text: string) => boolean };
+export function partitionTranscript(original:string, conversation?:ConversationalContext):Partition{
  const customer:CustomerFields={},spans:Span[]=[];
+ let phoneUnclear=false;
  if(!original.trim()||original.length>2000)return {original,productText:original,customer,spans};
  // Clauses must be explicitly signalled. Mask only their proven spans.
- const add=(start:number,endAt:number,kind:Span['kind'],value?:string)=>{
+ const add=(start:number,endAt:number,kind:Span['kind'],value?:string,join?:'space')=>{
    if(spans.some(s=>start<s.end&&endAt>s.start))return false;
-   spans.push({start,end:endAt,kind,value,confidence:'explicit'});return true;
+   spans.push({start,end:endAt,kind,value,confidence:'explicit',...(join&&{join})});return true;
  };
  const set=(key:keyof CustomerFields,value:string,match:RegExpMatchArray,kind:Span['kind'])=>{
    if(!value||customer[key]&&customer[key]!==value)return;
@@ -54,20 +58,56 @@ export function partitionTranscript(original:string):Partition{
  for(const m of original.matchAll(new RegExp('(?:^|[,;]\\s*|'+edge+join+'\\s+)(?:(?:'+prefix+')[\\s,]+){0,8}('+NAME+')\\s+'+marker+'\\s+'+command+end,'giu'))){
    const name=cleanName(m[1]);if(name&&!badName.test(name))set('name',name,m,'customer-name');
  }
+ const stripNameVerb=(value:string, billFirst=false) => {
+   if(!conversation)return value;
+   const name=value.replace(billFirst ? /^(?:(?:दो|दीजिए|दीजिये|देना|do|dijiye|dena)(?:\s+|$))?(?:(?:है|हैं|hai|hain|is)(?:\s+|$))?/iu
+     : /^(?:है|हैं|hai|hain|is)(?:\s+|$)/iu,'').trim();
+   // A request such as "नाम दे दो" contains no declared customer name.
+   return findConversationalSpans(name,()=>false).some(span=>span.start===0&&span.end===name.length)?'':name;
+ };
  // Explicit Hindi billing cue can precede the customer name.
- const billFirst=new RegExp(edge+'(?:बिल|bill)\\s+(?:(?:बना(?:ओ|ना)?|bana(?:o)?)\\s+)?('+NAME+')(?:\\s+'+marker+'(?:\\s+'+command+')?|(?=\\s*(?:[।.!?,;]|$)|\\s+'+join+end+'))','giu');
+ const nextCustomerField = conversation ? '|\\s+(?:mobile|phone|number|मोबाइल|फ़ोन|फोन|नंबर|नम्बर|पता|address|एड्रेस)'+end : '';
+ const billFirst=new RegExp(edge+'(?:बिल|bill)\\s+(?:(?:बना(?:ओ|ना)?|bana(?:o)?)\\s+)?('+NAME+')(?:\\s+'+marker+'(?:\\s+'+command+')?|(?=\\s*(?:[।.!?,;]|$)|\\s+'+join+end+nextCustomerField+'))','giu');
  for(const m of original.matchAll(billFirst)){
-   const name=cleanName(m[1]);
+   const name=stripNameVerb(cleanName(m[1]),true);
    if(name&&!badName.test(name)&&(/^(?:बिल|bill)\s+(?:बना|bana)/iu.test(m[0])||new RegExp(marker,'iu').test(m[0])))set('name',name,m,'customer-name');
  }
  const boundary='(?=\\s+(?:'+join+'|hai|है|is|address|एड्रेस|अड्रेस|पता|mobile|number|phone|मोबाइल|नंबर)'+end+'|[,;.!?।]|$)';
  for(const m of original.matchAll(new RegExp(edge+'(?:customer\\s+name(?:\\s+is)?|customer\\s+ka\\s+naam|ग्राहक\\s+का\\s+नाम|नाम|(?:prepare|make|create)\\s+(?:(?:the|a)\\s+)?bill\\s+for|bill\\s+for)\\s*:?\\s*('+NAME+')'+boundary,'giu'))){
-   const name=cleanName(m[1]);if(name&&!badName.test(name))set('name',name,m,'customer-name');
+   const name=stripNameVerb(cleanName(m[1]));if(name&&!badName.test(name))set('name',name,m,'customer-name');
  }
  // Explicit mobile cues only: digit groups and spoken single digits.
  const spokenDigits=[...Object.keys(digits),...Object.keys(groups),...Object.keys(englishTens),...Object.keys(englishTeens)].sort((a,b)=>b.length-a.length).join('|');
  const phoneToken='(?:\\+?\\d+|[०-९]+|'+spokenDigits+')';
  const phonePattern=new RegExp(edge+'(?:(?:uska|unka|उसका|उनका|'+word+'+\\s+(?:ka|का))\\s+)?(?:mobile\\s+number|phone\\s+number|mobile|number|फोन\\s+नंबर|मोबाइल\\s+नंबर|मोबाइल|नंबर)\\s*(?:is|hai|है|:)?\\s*('+phoneToken+'(?:[\\s-]+'+phoneToken+'){0,19})'+end+'(?:\\s+(?:hai|है))?','giu');
+ if(conversation){
+   const cue = new RegExp(edge+'(?:(?:(?:इनका|उनका|उसका|मेरा|iska|inka|unka|uska|mera|ग्राहक का|customer ka)\\s+)?(?:फ़ोन|फोन|मोबाइल|mobile|phone)(?:\\s+(?:का\\s+)?(?:नंबर|नम्बर|number))?|(?:इनका|उनका|उसका|मेरा|inka|unka|uska|mera|ग्राहक का|customer ka|customer)\\s+(?:नंबर|नम्बर|number))'+end+'\\s*(?:[:：]|(?:is|hai|है|हैं)'+end+')?\\s*','giu');
+   const next = new RegExp('^[\\s,-]*('+phoneToken+')'+end,'iu');
+   const unitNext = /^\s*(?:kg|kilo|g|grams?|ml|lit(?:re|er)s?|l|packets?|pack|pcs?|pieces?|किलो|ग्राम|लीटर|पैकेट|पीस)(?![\p{L}\p{M}\d])/iu;
+   for(const m of original.matchAll(cue)){
+     let cursor=m.index!+m[0].length;
+     const values:string[]=[];
+     for(let i=0;i<19;i++){
+       const digit=original.slice(cursor).match(next);
+       if(!digit||unitNext.test(original.slice(cursor+digit[0].length))) break;
+       values.push(digit[1]);
+       cursor+=digit[0].length;
+     }
+     if(!values.length){
+       if(/^(?:$|[,;।!?])/u.test(original.slice(cursor))&&!conversation.isProduct(m[0].trim())){
+         if(add(m.index!,cursor,'mobile'))phoneUnclear=true;
+       }
+       continue;
+     }
+     const tail=original.slice(cursor).match(/^\s+(?:है|हैं|hai|hain)(?![\p{L}\p{M}])/iu);
+     const value=normalizeMobile(values.join(' '));
+     if(value&&customer.phone&&customer.phone!==value)continue;
+     if(add(m.index!,cursor+(tail?.[0].length??0),'mobile',value)){
+       if(value)customer.phone=value;
+       else phoneUnclear=true;
+     }
+   }
+ }
  for(const m of original.matchAll(phonePattern)){const value=normalizeMobile(m[1]);if(value)set('phone',value,m,'mobile');}
  // A declared address can contain numerals, but not a product/unit instruction.
  const addressPattern=new RegExp(edge+'(?:(?:उसका|उनका|uska|unka)\\s+)?(?:customer\\s+address|address|एड्रेस|अड्रेस|पता)\\s*(?:is|hai|है|:)?\\s*([\\p{L}\\p{M}\\d०-९][\\p{L}\\p{M}\\d०-९ ./#-]{1,119}?)(?=\\s+(?:hai|है|'+join+'|mobile|phone|number|मोबाइल|नंबर)'+end+'|[,;!?।]|$)(?:\\s+(?:hai|है))?','giu');
@@ -93,14 +133,20 @@ export function partitionTranscript(original:string):Partition{
  for(const m of original.matchAll(new RegExp('(?:^|(?<=,)|(?<=;)|(?<=\\s))(?:add|give\\s+me|put)\\s+(?=(?:\\d|one|two|three|four|five|ek|do|teen)\\s)','giu'))){
    const rest=original.slice(m.index!+m[0].length);if(qtyProduct.test(rest))add(m.index!,m.index!+m[0].length,'billing-instruction');
  }
+ if(conversation){
+   for(const span of findConversationalSpans(original,conversation.isProduct)){
+     add(span.start,span.end,'filler',undefined,span.join==='space'?'space':undefined);
+   }
+ }
  // Only entire conversational clauses, never strip unknown retail words.
  let cursor=0;let residual='';
- for(const s of [...spans].sort((a,b)=>a.start-b.start)){residual+=original.slice(cursor,s.start)+' , ';cursor=s.end;}
+ for(const s of [...spans].sort((a,b)=>a.start-b.start)){residual+=original.slice(cursor,s.start)+(s.join==='space'?' ':' , ');cursor=s.end;}
  residual+=original.slice(cursor);
+ if(conversation) residual=residual.replace(/\s+/gu,' ').trim();
  const withoutConnectors=residual.replace(new RegExp(edge+join+end,'giu'),' ').trim();
  if(fillerWhole.test(withoutConnectors)||(!withoutConnectors.replace(/[\s,;.?!।]/g,'')&&spans.length>0)){
    if(!spans.length&&fillerWhole.test(original))add(0,original.length,'filler');
-   return {original,productText:'',customer,spans:spans.sort((a,b)=>a.start-b.start)};
+   return {original,productText:'',customer,spans:spans.sort((a,b)=>a.start-b.start),...(phoneUnclear&&{phoneUnclear})};
  }
  if(!spans.length)return {original,productText:original,customer,spans};
  // Cleanup only leading conversational fillers at a clause boundary.
@@ -110,7 +156,7 @@ export function partitionTranscript(original:string):Partition{
  const connector = new RegExp('^(?:'+join+')'+end+'\\s*|\\s+'+edge+join+'$','giu');
  productText=productText.split(/[,;।]+/u).map(piece=>piece.trim().replace(connector,'').trim())
    .filter(piece=>/[\p{L}\p{M}\p{N}]/u.test(piece)).join(', ');
- return {original,productText,customer,spans:spans.sort((a,b)=>a.start-b.start)};
+ return {original,productText,customer,spans:spans.sort((a,b)=>a.start-b.start),...(phoneUnclear&&{phoneUnclear})};
 }
 export function applyEmptyCustomer<T extends {name:string;phone:string;address?:string}>(current:T,values:CustomerFields):{draft:T;applied:(keyof CustomerFields)[];conflicts:(keyof CustomerFields)[]}{
  const draft={...current},applied:(keyof CustomerFields)[]=[],conflicts:(keyof CustomerFields)[]=[];

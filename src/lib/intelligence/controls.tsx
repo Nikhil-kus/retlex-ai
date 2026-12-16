@@ -8,15 +8,15 @@ export function IntelligenceControls({engine,busy=false,trace}:{engine:ReturnTyp
   const [message,setMessage]=useState('');
   const enableV2 = <button type="button" disabled={busy} onClick={()=>engine.changeFlags(enableIntelligenceV2(engine.flags))}
     className="rounded-md bg-indigo-600 px-3 py-2 font-semibold text-white disabled:opacity-50">Enable Intelligence v2</button>;
-  if(!engine.flags.enabled)return <div className="rounded-lg border border-slate-200 bg-white p-2">
+  if(!engine.flags.enabled)return <div className="rounded-lg border border-slate-200 bg-white p-2 text-slate-900">
     <p className="font-semibold">Retlex Intelligence v2</p>
     <p className="my-1 text-slate-600">Try customer draft details and product suggestions from speech. Review the draft before saving.</p>
     {enableV2}
   </div>;
   const toggle=(key:keyof Flags)=>engine.changeFlags({...engine.flags,[key]:!engine.flags[key]});
   const controls:Array<[keyof Flags,string]>=[['shadow','Shadow only'],['learning','Learn after saved bills'],['correction','Learned speech corrections'],['nlu','Local language analysis'],['assistance','Show suggestions'],['contextual','Contextual model (v2)'],['knowledge','Indian product knowledge'],['customerExtraction','Customer draft extraction'],['productCoordination','Coordinate product instructions']];
-  return <details className="text-xs mx-3 my-1 rounded-lg border border-slate-200 px-2 py-1">
-    <summary className="cursor-pointer font-semibold">Retlex Intelligence • {engine.flags.contextual ? 'v2' : 'v1'} {engine.flags.shadow?'(shadow)':'(on)'} {engine.scope?'':'(sign in required)'}</summary>
+  return <details className="text-xs mx-3 my-1 rounded-lg border border-slate-200 bg-white px-2 py-1 text-slate-800">
+    <summary className="cursor-pointer font-semibold text-slate-900">Retlex Intelligence • {engine.flags.contextual ? 'v2' : 'v1'} {engine.flags.shadow?'(shadow)':'(on)'} {engine.scope?'':'(sign in required)'}</summary>
     {!engine.flags.contextual && <div className="mt-2">{enableV2}</div>}
     <div className="flex flex-wrap gap-2 py-2">
       {controls.map(([key,label])=><label key={key}><input type="checkbox" disabled={busy} checked={engine.flags[key]} onChange={()=>toggle(key)}/> {label}</label>)}
@@ -56,11 +56,12 @@ export function IntelligenceControls({engine,busy=false,trace}:{engine:ReturnTyp
 export function IntelligencePreview({engine,revision}:{engine:ReturnType<typeof useIntelligence>;revision:string}){
   if(!engine.flags.enabled||engine.flags.shadow||!engine.flags.assistance||engine.preview?.key!==revision)return null;
   const a=engine.preview.analysis;
-  if(!a.products.length&&!a.contextual?.products.some(p=>p.candidates.length)&&!Object.keys(a.customer).length&&!a.payment&&a.discount===undefined)return null;
-  return <div className="mx-4 my-1 rounded-xl border border-slate-200 bg-slate-50 p-2 text-xs">
+  const products=a.products.filter(p=>!engine.flags.contextual||p.kind!=='add'||p.candidates.length>0);
+  if(!products.length&&!a.contextual?.products.some(p=>p.candidates.length)&&!Object.keys(a.customer).length&&!a.payment&&a.discount===undefined)return null;
+  return <div className="mx-4 my-1 rounded-xl border border-slate-200 bg-slate-50 p-2 text-xs text-slate-800">
     <p className="font-semibold">Intelligence suggestions — review only</p>
     {a.conflict&&<p className="text-amber-800">Check against the current bill. No products, payments or orders are automatically changed.</p>}
-    {a.products.map((p,i)=><p key={i}>{p.kind}: {p.quantity} {p.unit} • {p.candidates.map(c=>c.name).join(' / ')||p.spoken}</p>)}
+    {products.map((p,i)=><p key={i}>{p.kind}: {p.quantity} {p.unit} • {p.candidates.map(c=>c.name).join(' / ')||p.spoken}</p>)}
     {a.contextual?.products.filter(p=>p.candidates.length).map((p,i)=><p key={'v2-'+i}>Contextual match {p.text} · {p.candidates.slice(0,3).map(c=>c.name).join(' / ')}</p>)}
     {a.customer.name&&<p>Customer: {a.customer.name}</p>}
     {a.customer.phone&&<p>Mobile: {a.customer.phone}</p>}

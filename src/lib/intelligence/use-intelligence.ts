@@ -3,10 +3,11 @@ import { useEffect,useRef,useState } from 'react';
 import { defaults,flagKey,readFlags,enableIntelligenceV2,scopeKey,emptyMemory,safeWord,learn,preferenceScores,rankExisting,evidenceKey,finalEvidence,type Provider,type Flags,type EvidenceCard } from './memory';
 import type { Analysis,CatalogueProduct,BillContext } from './nlu';
 import type { WorkerInput } from './worker';
+import { learnedReviewCandidates } from './v2/catalogue-reconciliation';
 import { canCorrectProductByVoice } from '../voice-review';
 import { loadMemory,updateMemory,resetMemory,exportMemory,importMemory } from './storage';
 
-type Card=EvidenceCard & {name?:string;confidence?:string;matchReason?:string;needsMatchReview?:boolean;spokenWord?:string;sourceRawText?:string;requestedPrice?:number;packSize?:unknown;saleForm?:string;matchCandidates?:{id:string}[];matchCandidateDetails?:import('../voice-product-matcher').VoiceCandidate<{id:string}>[];[providerKey]?:Provider};
+type Card=EvidenceCard & {name?:string;confidence?:string;matchReason?:string;needsMatchReview?:boolean;parsedQty?:number;parsedUnit?:string;spokenWord?:string;sourceRawText?:string;requestedPrice?:number;packSize?:unknown;saleForm?:string;matchCandidates?:{id:string}[];matchCandidateDetails?:import('../voice-product-matcher').VoiceCandidate<{id:string}>[];[providerKey]?:Provider};
 const providerKey:unique symbol=Symbol('retlex.intelligence.provider');
 type Suggestions<T>={brandVariants:T[];sizeVariants:T[]};
 export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
@@ -116,13 +117,23 @@ export function useIntelligence(shopId:string,catalogue:CatalogueProduct[]) {
       }};
     }catch{return chosen;}
   };
-  const rank=<T extends {id:string}>(item:Card,suggestions:Suggestions<T>,provider:Provider):Suggestions<T>=>{
+  const rank=(item:Card,suggestions:Suggestions<CatalogueProduct>,provider:Provider):Suggestions<CatalogueProduct>=>{
     try{
       const current=live.current;
       if(!current.scope||!current.flags.enabled||current.flags.shadow||!current.flags.assistance||!current.flags.learning)return suggestions;
       const explicit=Boolean(item.requestedPrice!==undefined||item.packSize||item.saleForm||/\b(?:bada|bade|chhota|small|large|family|jumbo|big)\b|बड़ा|छोटा|बड़े/u.test(item.sourceRawText||''));
-      const scores=preferenceScores(current.memory,item[providerKey]||provider,item.spokenWord||'');
-      return {...suggestions,brandVariants:rankExisting(suggestions.brandVariants,scores,explicit),sizeVariants:rankExisting(suggestions.sizeVariants,scores,explicit)};
+      const recognitionProvider=item[providerKey]||provider;
+      const word=item.spokenWord||'';
+      const scores=preferenceScores(current.memory,recognitionProvider,word);
+      const brandVariants=rankExisting(suggestions.brandVariants,scores,explicit);
+      const sizeVariants=rankExisting(suggestions.sizeVariants,scores,explicit);
+      if(explicit||!current.flags.contextual||!current.flags.correction||item.productId||!item.needsMatchReview){
+        return {brandVariants,sizeVariants};
+      }
+      const confirmed=preferenceScores(current.memory,recognitionProvider,word,true);
+      const learned=learnedReviewCandidates(catalogue,confirmed,[...brandVariants,...sizeVariants],
+        item.parsedQty??item.quantity??1,item.parsedUnit??item.unit??'pc');
+      return {brandVariants:[...learned,...brandVariants].slice(0,8),sizeVariants};
     }catch{return suggestions;}
   };
   // Capture before asynchronous save and verify scope again when receipt arrives.

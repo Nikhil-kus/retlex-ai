@@ -21,7 +21,7 @@ worker.onmessage=({data})=>{
   if(!baseline){worker.postMessage({id:data.id,error:true});return;}
   void (async()=>{
     try{
-      const result=baseline(data.transcript,data.provider,data.memory,data.correction,data.context);
+      const result=baseline(data.transcript,data.provider,data.memory,data.correction,data.context,Boolean(data.contextual));
       if(data.contextual){
         try{
           const currentCatalogue=catalogue;

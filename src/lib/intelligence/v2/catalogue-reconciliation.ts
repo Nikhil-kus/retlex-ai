@@ -1,4 +1,4 @@
-import {normalizeVoiceName,type VoiceProduct} from '../../voice-product-matcher';
+import {normalizeVoiceName,totalQuantityPlan,type VoiceProduct} from '../../voice-product-matcher';
 import type {ContextualProduct} from './analyzer';
 
 type ReviewCard<T extends VoiceProduct> = {
@@ -34,4 +34,17 @@ export function attachContextualSuggestions<T extends VoiceProduct & {stockQuant
     });
     return extra.length?{...card,suggestions:{brandVariants:[...existing,...extra].slice(0,8),sizeVariants:card.suggestions?.sizeVariants??[]}}:card;
   });
+}
+
+/** Suggest verified corrections on unresolved cards even if the tagger misses their span. */
+export function learnedReviewCandidates<T extends VoiceProduct & {stockQuantity?:number}>(
+  catalogue: readonly T[], scores: ReadonlyMap<string,number>, existing: readonly T[],
+  quantity: number, unit: string,
+): T[] {
+  if(!scores.size)return [];
+  const existingIds = new Set(existing.map(product=>product.id));
+  const sizeRequested = /^(kg|g|ml|l|ltr)$/u.test(unit);
+  return catalogue.filter(product=>scores.has(product.id)&&!existingIds.has(product.id)&&product.stockQuantity!==0&&
+    (!sizeRequested || totalQuantityPlan(quantity,unit,product)?.exact))
+    .sort((a,b)=>(scores.get(b.id)??0)-(scores.get(a.id)??0)).slice(0,4);
 }
